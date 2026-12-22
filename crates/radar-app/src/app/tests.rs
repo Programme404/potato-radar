@@ -3436,3 +3436,124 @@ fn toggle_new_win_model_updates_pref_without_restarting_server() {
     assert!(r.view.prefs.new_win_model);
 }
 
+
+/// 自定义黑名单: the automatic rule reads a live battle's roster only while switched on, adds players under the chosen
+/// level, and leaves the user himself, bots, hidden rows and a player taken off by hand alone.
+#[test]
+fn custom_blacklist_auto_adds_under_the_level_only_when_switched_on() {
+    let (tell, news) = channel();
+    let mut r = Radar::bare(0, Box::new(Flat), news, None, Saved::default());
+    let mut b = crate::view::tests::fixture();
+    b.allies.players[1].score = Some(10.0); // the user, low on purpose: never put on his own list
+    let me = b.allies.players[1].account_id.clone().unwrap();
+    let low_ally = b.allies.players[0].account_id.clone().unwrap();
+    let high = b.allies.players[4].account_id.clone().unwrap(); // 1191.86, over 1100
+    let low_enemy = b.enemies.players[0].account_id.clone().unwrap();
+    let hidden = b.enemies.players[2].account_id.clone().unwrap();
+    let fresh = b.enemies.players[1].account_id.clone().unwrap(); // 1361.91 for now
+
+    // off by default: the battle is read but nobody is put on
+    tell.send(News::Battle(r.live_starts(), b.clone(), Vec::new())).unwrap();
+    r.woken();
+    assert!(r.blacklist.people.is_empty() && !r.blacklist.enabled);
+
+    r.click(Hit::BlEnabled); // on, reading the roster on show at once
+    assert!(r.blacklist.enabled);
+    let e = r.blacklist.get(&low_ally).expect("low ally listed");
+    assert_eq!((e.source, e.rating), (radar_core::blacklist::Source::Auto, Some(b.allies.players[0].score.unwrap())));
+    assert!(r.blacklist.get(&low_enemy).is_some() && r.blacklist.get(&me).is_none() && r.blacklist.get(&hidden).is_none());
+    assert!(r.blacklist.get(&high).is_none(), "1191.86 is not under 1100");
+    assert_eq!(r.blacklist.people.len(), 6, "everyone under 1100 except the user and the hidden row: {:?}", r.blacklist.people.keys().collect::<Vec<_>>());
+
+    // off: a later update of the same battle puts nobody new on
+    r.click(Hit::BlEnabled);
+    assert!(!r.blacklist.enabled);
+    let mut b2 = b.clone();
+    b2.enemies.players[1].score = Some(100.0);
+    tell.send(News::Update(r.live_starts(), b2.clone())).unwrap();
+    r.woken();
+    assert!(r.blacklist.get(&fresh).is_none());
+
+    // on again: the roster on show is checked at once, and the fresh low score comes in
+    r.click(Hit::BlEnabled);
+    assert_eq!(r.blacklist.get(&fresh).and_then(|e| e.rating), Some(100.0));
+
+    // a higher level (6 = under 2100): the 1191.86 ally is now under it, as is the rest of the ready players
+    r.click(Hit::BlBelow(6));
+    assert_eq!(r.blacklist.below, 6);
+    assert!(r.blacklist.get(&high).is_some(), "changed level checks the current battle");
+
+    // taking someone off by hand holds for the rest of this battle: the next update does not put him back
+    r.click(Hit::BlRemove(high.parse().unwrap()));
+    assert!(r.blacklist.get(&high).is_none());
+    tell.send(News::Update(r.live_starts(), b2.clone())).unwrap();
+    r.woken();
+    assert!(r.blacklist.get(&high).is_none());
+
+    // a new battle starts afresh: it is read again under the still-on rule
+    let mut b3 = b2.clone();
+    b3.enemies.players[1].score = Some(3000.0);
+    b3.enemies.players[2].score = Some(800.0); // the formerly hidden player now has a 评分
+    let next = r.live_starts().wrapping_add(1);
+    r.starts_override = Some(next);
+    tell.send(News::Battle(next, b3, Vec::new())).unwrap();
+    r.woken();
+    assert!(r.blacklist.get(&hidden).is_some());
+    assert_eq!(r.blacklist.get(&fresh).and_then(|e| e.rating), Some(100.0), "already listed entries stay as they were");
+}
+
+/// 小本本 → 自定义黑名单: local battle records are listed, a battle opens its players, and 拉黑 / 移出 work by hand.
+/// Its card is folded, switched and closed through the page's own hit areas, not only through handlers.
+#[test]
+fn custom_blacklist_takes_players_from_local_battle_records_by_hand() {
+    let (_tell, news) = channel();
+    let mut r = Radar::bare(0, Box::new(Flat), news, None, Saved::default());
+    let got = answer();
+    let history = logged(&got);
+    r.history = Some(history);
+    r.view.size = (1060.0, 2400.0);
+    r.click(Hit::Tab(Tab::Notebook));
+    r.settle();
+
+    let (id, id64, name) = {
+        let h = r.history.as_ref().unwrap();
+        let p = h[0].battle.everyone().find(|p| !p.is_self && p.account_id.as_deref().is_some_and(|a| a.parse::<u64>().is_ok_and(|n| n > 0))).expect("a player of a local battle");
+        let id = p.account_id.clone().unwrap();
+        (id.clone(), id.parse::<u64>().unwrap(), p.name.clone())
+    };
+    assert!(r.at(Hit::BlEnabled).is_some(), "the card is on 小本本");
+    r.press(Hit::BlEnabled); // off by default: turn the feature on first
+    assert!(r.blacklist.enabled && r.at(Hit::BlLocal).is_some());
+    r.press(Hit::BlLocal);
+    assert_eq!(r.bl_show, 5);
+    assert!(r.at(Hit::BlBattle(0)).is_some());
+    r.press(Hit::BlBattle(0));
+    let first_id = r.history.as_ref().unwrap()[0].id.clone();
+    assert_eq!(r.bl_pick.as_deref(), Some(first_id.as_str()));
+    assert!(r.at(Hit::BlAdd(id64)).is_some(), "the opened battle lists a 拉黑 button for its players");
+    r.press(Hit::BlAdd(id64));
+    let e = r.blacklist.get(&id).expect("put on by hand");
+    assert_eq!((e.name.as_str(), e.source, e.rating), (name.as_str(), radar_core::blacklist::Source::Manual, None));
+    assert!(r.at(Hit::BlRemove(id64)).is_some() && r.at(Hit::BlAdd(id64)).is_none());
+    r.press(Hit::BlRemove(id64));
+    assert!(r.blacklist.get(&id).is_none());
+    assert!(r.at(Hit::BlAdd(id64)).is_some());
+
+    // fold: the header's switch remains, the body's buttons do not
+    r.press(Hit::BlFold);
+    assert!(!r.bl_open && r.at(Hit::BlEnabled).is_some() && r.at(Hit::BlLocal).is_none());
+    r.press(Hit::BlFold);
+    assert!(r.bl_open && r.at(Hit::BlLocal).is_some());
+
+    // off: the picker button and the list are gone; on again: they come back with the list kept
+    r.press(Hit::BlAdd(id64));
+    r.press(Hit::BlEnabled);
+    assert!(!r.blacklist.enabled && r.at(Hit::BlLocal).is_none() && r.blacklist.get(&id).is_some());
+    r.press(Hit::BlEnabled);
+    assert!(r.at(Hit::BlLocal).is_some() && r.blacklist.get(&id).is_some());
+
+    // close the picker: no battle rows, and the button opens it again
+    r.press(Hit::BlLocal);
+    assert_eq!((r.bl_show, r.bl_pick.as_deref()), (0, None));
+    assert!(r.at(Hit::BlLocal).is_some() && r.at(Hit::BlBattle(0)).is_none());
+}

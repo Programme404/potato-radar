@@ -2,6 +2,7 @@
 use crate::learn::Learner;
 use crate::serve::Recent;
 use anyhow::{bail, Context, Result};
+use radar_core::blacklist::Blacklist;
 use radar_core::notes::Notes;
 use radar_core::plan_a::personal;
 use radar_core::recent::store::replay_id;
@@ -19,6 +20,8 @@ const SEEN: &str = "seen.jsonl";
 const UI: &str = "ui.json";
 /// 玩家备注 (radar_core::notes; user, 2026-12-17: "备份的时候也能一起备份").
 const NOTES: &str = radar_core::notes::FILE;
+/// 自定义黑名单 (radar_core::blacklist): apart from 小本本, its own file.
+const BLACKLIST: &str = radar_core::blacklist::FILE;
 /// The roster's layout (the layout page writes it): 设置 as ui.json is.
 const LAYOUT: &str = "layout.json";
 /// Every file below it goes along, in whatever format the logs are kept.
@@ -84,7 +87,7 @@ impl Backup {
         if !radar_core::own::absent(zip) && !radar_core::own::file(zip) {
             bail!("这个位置写不了");
         }
-        let mut names: Vec<String> = [RECENT, RESULTS, SEEN, UI, LAYOUT, NOTES].map(String::from).into();
+        let mut names: Vec<String> = [RECENT, RESULTS, SEEN, UI, LAYOUT, NOTES, BLACKLIST].map(String::from).into();
         names.extend(
             std::fs::read_dir(&self.data)
                 .into_iter()
@@ -132,11 +135,11 @@ impl Backup {
     }
 
     /// it is, so taking the same zip in twice changes nothing the second time. `{battles, logs, rows, results, seen,
-    /// notes, personal, ui, other}`: how much came in, `battles` being the battles new to 历史 or 战绩.
+    /// notes, blacklist, personal, ui, other}`: how much came in, `battles` being the battles new to 历史 or 战绩.
     fn import(&self, zip: &Path) -> Result<Value> {
         let mut zip = std::fs::File::open(zip).context("打不开这个文件").and_then(|f| Archive::open(f).context("不是 zip 文件"))?;
         let names = zip.names();
-        let known = |n: &str| [RECENT, RESULTS, SEEN, UI, LAYOUT, NOTES].contains(&n) || account(n).is_some() || is_log(n);
+        let known = |n: &str| [RECENT, RESULTS, SEEN, UI, LAYOUT, NOTES, BLACKLIST].contains(&n) || account(n).is_some() || is_log(n);
         if !names.iter().any(|n| known(n)) {
             // a zip of the game's replays, taken for a backup (seen 2026-12-16)
             if names.iter().any(|n| radar_core::live::replay::is_replay(std::path::Path::new(n))) {
@@ -180,6 +183,7 @@ impl Backup {
 
         let seen = if names.iter().any(|n| n == SEEN) { self.merge_seen(&read(SEEN)?)? } else { 0 };
         let (notes, notes_changed) = if names.iter().any(|n| n == NOTES) { self.merge_notes(&read(NOTES)?)? } else { (0, false) };
+        let (blacklist, blacklist_changed) = if names.iter().any(|n| n == BLACKLIST) { self.merge_blacklist(&read(BLACKLIST)?)? } else { (0, false) };
 
         let adapters: Vec<&String> = names.iter().filter(|n| account(n).is_some()).collect();
         let mut swap = || adapters.iter().map(|name| self.merge_personal(name, &read(name)?)).sum::<Result<usize>>();
@@ -204,8 +208,8 @@ impl Backup {
                 }
             }
         }
-        let other = results + seen + notes + personal > 0 || notes_changed || ui;
-        Ok(json!({ "battles": battles.len(), "logs": logs, "rows": rows, "results": results, "seen": seen, "notes": notes, "personal": personal, "ui": ui, "other": other }))
+        let other = results + seen + notes + blacklist + personal > 0 || notes_changed || blacklist_changed || ui;
+        Ok(json!({ "battles": battles.len(), "logs": logs, "rows": rows, "results": results, "seen": seen, "notes": notes, "blacklist": blacklist, "personal": personal, "ui": ui, "other": other }))
     }
 
     /// The backup's 玩家备注 merged into the ones here (`Notes::merge`). Returns how many people changed and whether
@@ -220,6 +224,21 @@ impl Backup {
         let wrote = mine != before;
         if wrote {
             mine.write(&self.data).context("玩家备注没存上")?;
+        }
+        Ok((changed, wrote))
+    }
+
+    /// The backup's 自定义黑名单 merged into the one here (`Blacklist::merge`): entries missing here come in,
+    /// the switch and level stay this machine's. Returns how many people changed and whether the file changed.
+    fn merge_blacklist(&self, theirs: &[u8]) -> Result<(usize, bool)> {
+        let Ok(theirs) = Blacklist::parse(theirs) else { return Ok((0, false)) };
+        let _lock = Blacklist::lock(&self.data).context("本机的自定义黑名单读不了")?;
+        let mut mine = Blacklist::read(&self.data).context("本机的自定义黑名单读不了")?;
+        let before = mine.clone();
+        let changed = mine.merge(theirs);
+        let wrote = mine != before;
+        if wrote {
+            mine.write(&self.data).context("自定义黑名单没存上")?;
         }
         Ok((changed, wrote))
     }
@@ -600,7 +619,7 @@ mod tests {
         ]);
         let said = run(&backup, true, &zip);
         // battle 2 is new to 战绩, battle 3 to 历史; battle 2's log is here in another format
-        assert_eq!(said, json!({ "battles": 2, "logs": 1, "rows": 1, "results": 1, "seen": 1, "notes": 2, "personal": 2, "ui": false, "other": true }));
+        assert_eq!(said, json!({ "battles": 2, "logs": 1, "rows": 1, "results": 1, "seen": 1, "notes": 2, "blacklist": 0, "personal": 2, "ui": false, "other": true }));
         let read = |name: &str| std::fs::read_to_string(data.join(name)).unwrap();
         assert_eq!((read("live-log/20261201_000000.jsonl"), read("live-log/20261203_000000.jsonl")), ("mine 1\n".into(), "theirs 3\n".into()));
         assert!(!data.join("live-log/20261202_000000.jsonl").exists());
@@ -623,7 +642,7 @@ mod tests {
 
         // the same zip again: nothing comes in, no file changes
         let before = files(&data);
-        assert_eq!(run(&backup, true, &zip), json!({ "battles": 0, "logs": 0, "rows": 0, "results": 0, "seen": 0, "notes": 0, "personal": 0, "ui": false, "other": false }));
+        assert_eq!(run(&backup, true, &zip), json!({ "battles": 0, "logs": 0, "rows": 0, "results": 0, "seen": 0, "notes": 0, "blacklist": 0, "personal": 0, "ui": false, "other": false }));
         assert_eq!(files(&data), before);
         assert!(!data.join("backup-import.tmp").exists());
         std::fs::remove_dir_all(&from).unwrap();
@@ -650,7 +669,7 @@ mod tests {
         let zip = from.join("a.zip");
         run(&theirs, false, &zip);
         let (data, backup) = folder("empty", &[]);
-        assert_eq!(run(&backup, true, &zip), json!({ "battles": 2, "logs": 2, "rows": 2, "results": 1, "seen": 1, "notes": 1, "personal": 1, "ui": true, "other": true }));
+        assert_eq!(run(&backup, true, &zip), json!({ "battles": 2, "logs": 2, "rows": 2, "results": 1, "seen": 1, "notes": 1, "blacklist": 0, "personal": 1, "ui": true, "other": true }));
         std::fs::remove_file(&zip).unwrap();
         // the lock the notes were merged under (Notes::lock) stays, empty
         let mut got = files(&data);
@@ -754,6 +773,37 @@ mod tests {
         // Re-importing the same zip changes nothing and reports other=false
         let said2 = run(&backup, true, &zip);
         assert_eq!(said2["other"], false, "repeat import should set other=false: {said2}");
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn the_custom_blacklist_rides_in_the_backup_apart_from_notes() {
+        let (from, theirs) = folder("blacklist_from", &[
+            (BLACKLIST, r#"{"enabled":true,"below":7,"people":{"1":{"name":"a","at":5,"source":"manual"},"2":{"name":"b","at":6,"source":"auto","rating":900.0}}}"#),
+            (NOTES, r#"{"people":{"2":{"tags":["黑名单"]}}}"#),
+        ]);
+        let zip = from.join("a.zip");
+        assert!(run(&theirs, false, &zip)["error"].is_null());
+        let names = Archive::open(std::fs::File::open(&zip).unwrap()).unwrap().names();
+        assert!(names.iter().any(|n| n == BLACKLIST) && names.iter().any(|n| n == NOTES));
+
+        let (data, backup) = folder("blacklist_into", &[
+            (BLACKLIST, r#"{"enabled":false,"below":3,"people":{"1":{"name":"mine","at":1,"source":"manual"}}}"#),
+        ]);
+        let said = run(&backup, true, &zip);
+        assert_eq!((said["blacklist"].as_u64(), said["notes"].as_u64(), said["other"].as_bool()), (Some(1), Some(1), Some(true)), "{said}");
+        let got = Blacklist::read(&data).unwrap();
+        // this machine's switch and level stay; the missing entry comes in whole, the one here is not rewritten
+        assert_eq!((got.enabled, got.below), (false, 3));
+        assert_eq!((got.get("1").unwrap().name.as_str(), got.get("1").unwrap().source), ("mine", radar_core::blacklist::Source::Manual));
+        assert_eq!((got.get("2").unwrap().name.as_str(), got.get("2").unwrap().rating), ("b", Some(900.0)));
+        // 小本本's import is separate: its tag lands in notes.json, the custom list stays where it was
+        assert_eq!(Notes::read(&data).unwrap().get("2").unwrap().tags, ["黑名单"]);
+
+        let before = Blacklist::read(&data).unwrap();
+        assert_eq!(run(&backup, true, &zip)["other"], false, "taking the same zip in twice changes nothing");
+        assert_eq!(Blacklist::read(&data).unwrap(), before);
+        std::fs::remove_dir_all(&from).unwrap();
         std::fs::remove_dir_all(&data).unwrap();
     }
 

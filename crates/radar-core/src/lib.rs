@@ -1,6 +1,7 @@
 pub mod api;
 pub mod arena;
 pub mod battle;
+pub mod blacklist;
 pub mod cache;
 mod civil;
 pub mod clan;

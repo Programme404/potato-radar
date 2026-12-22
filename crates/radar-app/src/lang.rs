@@ -402,6 +402,55 @@ const EXTRA: &[(&str, [&str; 3])] = &[
     ("改进", ["Improved", "改善", "改進"]),
     ("修复", ["Fixed", "修正", "修復"]),
     ("注意", ["Note", "注意", "注意"]),
+    ("自定义黑名单", ["Custom blacklist", "カスタムブラックリスト", "自訂黑名單"]),
+    ("已开启", ["On", "オン", "已開啟"]),
+    ("已关闭", ["Off", "オフ", "已關閉"]),
+    ("已拉黑", ["Blacklisted", "ブラックリスト済み", "已拉黑"]),
+    ("拉黑", ["Blacklist", "ブラックリスト", "拉黑"]),
+    ("移出", ["Remove", "外す", "移出"]),
+    ("手动", ["Manual", "手動", "手動"]),
+    ("自动", ["Auto", "自動", "自動"]),
+    ("名单", ["List", "リスト", "名單"]),
+    (
+        "已关闭：不自动拉黑，也不在阵容里标「已拉黑」，名单保留。",
+        [
+            "Off: no automatic blacklisting and no Blacklisted mark on the roster. The list is kept.",
+            "オフ：自動ブラックリストと編成の「ブラックリスト済み」表示は行いません。リストは保持されます。",
+            "已關閉：不自動拉黑，也不在陣容裡標「已拉黑」，名單保留。",
+        ],
+    ),
+    (
+        "独立于游戏黑名单和标签；在阵容里标「已拉黑」。",
+        [
+            "Separate from the game's blacklist and notebook tags; marked Blacklisted on the roster.",
+            "ゲームのブラックリストやメモのタグとは別管理。編成では「ブラックリスト済み」と表示します。",
+            "獨立於遊戲黑名單和標籤；在陣容裡標「已拉黑」。",
+        ],
+    ),
+    ("自动拉黑：评分低于", ["Auto-blacklist: players rated below", "自動ブラックリスト：評価が次のライン未満", "自動拉黑：評分低於"]),
+    (
+        "的玩家会被拉黑（按阵容「评分」，隐藏战绩不算）；改动立即检查当前对局。",
+        [
+            "are blacklisted (by the roster rating; hidden stats excluded). Changes check the current battle at once.",
+            "のプレイヤーを登録します（編成の「評価」基準、戦績隠しは対象外）。変更は現在の対戦にすぐ反映されます。",
+            "的玩家會被拉黑（按陣容「評分」，隱藏戰績不算）；改動立即檢查目前對局。",
+        ],
+    ),
+    ("收起本地对局记录", ["Hide local battles", "ローカル対戦記録を閉じる", "收起本地對局記錄"]),
+    ("从本地对局记录添加", ["Add from local battles", "ローカル対戦記録から追加", "從本地對局記錄新增"]),
+    ("读取本地对局记录中…", ["Reading local battles…", "ローカル対戦記録を読み込み中…", "讀取本地對局記錄中…"]),
+    ("本机 {} 局", ["{} local battles", "ローカル {} 戦", "本機 {} 局"]),
+    ("还没读取到本地对局记录", ["No local battle records yet", "ローカル対戦記録はまだありません", "還沒讀取到本地對局記錄"]),
+    ("显示更多（还有 {} 局）", ["Show more ({} left)", "もっと見る（残り {} 戦）", "顯示更多（還有 {} 局）"]),
+    (
+        "还没有人。从上面的本地对局记录添加，或开启自动拉黑。",
+        [
+            "Nobody yet. Add from the local battles above, or turn on auto-blacklist.",
+            "まだ誰もいません。上のローカル対戦記録から追加するか、自動ブラックリストをオンにしてください。",
+            "還沒有人。從上面的本地對局記錄新增，或開啟自動拉黑。",
+        ],
+    ),
+    ("这局没有可拉黑的玩家", ["No players to blacklist in this battle", "この対戦にブラックリスト登録できるプレイヤーはいません", "這局沒有可拉黑的玩家"]),
 ];
 
 static TABLE: LazyLock<Table> = LazyLock::new(|| {

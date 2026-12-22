@@ -5102,3 +5102,126 @@ fn new_win_model_toggle_switches_win_rate_only_and_keeps_d19_damage_estimate() {
         assert!(t_mini.contains(&"−24") && t_mini.contains(&want) && !t_mini.contains(&drop), "opening mini ({on}): {t_mini:?}");
     }
 }
+
+#[test]
+fn custom_blacklist_is_its_own_group_on_the_notebook_page() {
+    let mut notes = radar_core::notes::Notes::default();
+    notes.toggle("11", "Wang", "黑名单", 5);
+    let mut bl = radar_core::blacklist::Blacklist::default();
+    assert!(!bl.enabled, "off by default: nothing is added or marked before the user turns it on");
+    let v = View { tab: Tab::Notebook, size: (1060.0, 1800.0), ..view() };
+    {
+        let d = Lists { notes: Some(&notes), blacklist: Some(&bl), bl_open: true, ..Lists::default() };
+        let p = super::page(&Model::default(), &d, &v, &Flat);
+        let t = texts(&p);
+        assert!(t.contains(&"自定义黑名单") && t.contains(&"已关闭"), "{t:?}");
+        assert!(p.hits.iter().any(|(_, h)| *h == Hit::BlEnabled));
+        assert!(!p.hits.iter().any(|(_, h)| matches!(h, Hit::BlBelow(_) | Hit::BlLocal | Hit::BlRemove(_))), "off: only the switch");
+    }
+
+    bl.enabled = true;
+    bl.below = 2;
+    assert!(bl.add("11", "Wang", radar_core::blacklist::Source::Manual, None, 10));
+    assert!(bl.add("12", "Li", radar_core::blacklist::Source::Auto, Some(900.0), 20));
+    {
+        let d = Lists { notes: Some(&notes), blacklist: Some(&bl), bl_open: true, ..Lists::default() };
+        let p = super::page(&Model::default(), &d, &v, &Flat);
+        let t = texts(&p);
+        assert!(t.contains(&"已开启") && t.contains(&"平均水平 1,100") && t.contains(&"神佬平均 2,450"), "{t:?}");
+        let hits: Vec<Hit> = p.hits.iter().map(|(_, h)| *h).collect();
+        for h in [Hit::BlEnabled, Hit::BlBelow(2), Hit::BlBelow(7), Hit::BlLocal, Hit::BlRemove(11), Hit::BlRemove(12)] {
+            assert!(hits.contains(&h), "missing {h:?}");
+        }
+        assert!(!hits.contains(&Hit::BlAdd(11)), "the local-battle picker is closed");
+        assert!(t.iter().any(|s| s.starts_with("手动 ·")) && t.iter().any(|s| s.contains("自动 · 评分 900")), "{t:?}");
+        // the game's blacklist tag is a note of 小本本 all along; 自定义黑名单 is its own list and never turned into a tag
+        assert_eq!(notes.get("11").unwrap().tags, ["黑名单"]);
+        assert!(notes.get("12").is_none() && bl.get("12").is_some());
+
+        // folded: header and switch remain, the body does not
+        let p = super::page(&Model::default(), &Lists { bl_open: false, ..d }, &v, &Flat);
+        assert!(texts(&p).contains(&"自定义黑名单") && p.hits.iter().any(|(_, h)| *h == Hit::BlEnabled));
+        assert!(!p.hits.iter().any(|(_, h)| matches!(h, Hit::BlBelow(_) | Hit::BlLocal | Hit::BlRemove(_))));
+    }
+
+    // off again: entries stay in the file/model, the page only says that it is off
+    bl.enabled = false;
+    {
+        let d = Lists { notes: Some(&notes), blacklist: Some(&bl), bl_open: true, ..Lists::default() };
+        let p = super::page(&Model::default(), &d, &v, &Flat);
+        assert!(texts(&p).contains(&"已关闭") && !p.hits.iter().any(|(_, h)| matches!(h, Hit::BlRemove(_))));
+        assert!(bl.people.contains_key("12"));
+    }
+}
+
+#[test]
+fn the_custom_blacklist_picker_lists_local_battle_players_to_add() {
+    let notes = radar_core::notes::Notes::default();
+    let mut bl = radar_core::blacklist::Blacklist { enabled: true, ..Default::default() };
+    let mut b = fixture();
+    b.map = "99_Not_Yet".into();
+    b.mode = "pvp".into();
+    let chosen = b.everyone().find(|p| !p.is_self && p.account_id.as_deref().is_some_and(|a| a.parse::<u64>().is_ok()) && p.score.is_some()).expect("a scored player");
+    let id: u64 = chosen.account_id.as_deref().unwrap().parse().unwrap();
+    let name = chosen.name.clone();
+    let past = Past { id: "20261213_215811".into(), battle: b, result: None, duration: None, account: None }.settled();
+    let history = [past];
+    let v = View { tab: Tab::Notebook, size: (1060.0, 1800.0), ..view() };
+    {
+        let d = Lists { notes: Some(&notes), history: Some(&history), blacklist: Some(&bl), bl_open: true, bl_show: 5, bl_pick: Some("20261213_215811"), ..Lists::default() };
+        let p = super::page(&Model::default(), &d, &v, &Flat);
+        let t = texts(&p);
+        assert!(t.contains(&"收起本地对局记录") && t.iter().any(|t| t.contains("12-13 21:58")), "{t:?}");
+        assert!(t.iter().any(|t| *t == name.as_str()));
+        assert!(p.hits.iter().any(|(_, h)| *h == Hit::BlAdd(id)), "the player row has a 拉黑 button for {id}");
+    }
+
+    assert!(bl.add(&id.to_string(), &name, radar_core::blacklist::Source::Manual, None, 50));
+    let d = Lists { notes: Some(&notes), history: Some(&history), blacklist: Some(&bl), bl_open: true, bl_show: 5, bl_pick: Some("20261213_215811"), ..Lists::default() };
+    let p = super::page(&Model::default(), &d, &v, &Flat);
+    let hits: Vec<Hit> = p.hits.iter().map(|(_, h)| *h).collect();
+    assert!(hits.contains(&Hit::BlRemove(id)) && !hits.contains(&Hit::BlAdd(id)), "once listed the button takes him off");
+
+    let closed = Lists { bl_show: 0, bl_pick: None, ..d };
+    let p = super::page(&Model::default(), &closed, &v, &Flat);
+    let t = texts(&p);
+    assert!(t.contains(&"从本地对局记录添加") && !p.hits.iter().any(|(_, h)| matches!(h, Hit::BlAdd(_) | Hit::BlBattle(_))), "{t:?}");
+}
+
+#[test]
+fn the_custom_blacklist_card_speaks_every_language_at_the_narrowest_width() {
+    let notes = radar_core::notes::Notes::default();
+    let mut bl = radar_core::blacklist::Blacklist { enabled: true, below: 3, ..Default::default() };
+    bl.add("11", "Wang", radar_core::blacklist::Source::Manual, None, 10);
+    bl.add("12", "Li", radar_core::blacklist::Source::Auto, Some(900.0), 20);
+    let mut b = fixture();
+    b.map = "99_Not_Yet".into();
+    let past = Past { id: "20261213_215811".into(), battle: b, result: None, duration: None, account: None }.settled();
+    let history = [past];
+    let d = Lists { notes: Some(&notes), history: Some(&history), blacklist: Some(&bl), bl_open: true, bl_show: 5, bl_pick: Some("20261213_215811"), ..Lists::default() };
+    for lang in [Lang::Zh, Lang::En, Lang::Ja, Lang::Tw] {
+        for w in [480.0, 1060.0] {
+            let v = View { tab: Tab::Notebook, size: (w, 2200.0), prefs: Prefs { lang, ..view().prefs }, ..view() };
+            let p = super::page(&Model::default(), &d, &v, &Flat);
+            if lang == Lang::En {
+                let bad: Vec<&str> = texts(&p).into_iter().filter(|t| t.chars().any(|c| c >= '\u{2e80}')).collect();
+                assert!(bad.is_empty(), "English UI still in Chinese at {w}: {bad:?}");
+            }
+        }
+    }
+    crate::lang::set(Lang::Zh);
+}
+
+#[test]
+fn a_custom_blacklisted_player_is_marked_on_the_roster_only_while_switched_on() {
+    let m = Model { battle: Some(fixture()), ..Default::default() };
+    let p0 = &m.battle.as_ref().unwrap().allies.players[0];
+    let id = p0.account_id.clone().unwrap();
+    let mut bl = radar_core::blacklist::Blacklist { enabled: true, ..Default::default() };
+    assert!(bl.add(&id, &p0.name, radar_core::blacklist::Source::Manual, None, 10));
+    let p = super::page(&m, &Lists { blacklist: Some(&bl), ..Lists::default() }, &View { tab: Tab::Roster, ..view() }, &Flat);
+    assert!(texts(&p).contains(&"已拉黑"), "the list's own mark, not a 小本本 tag");
+    bl.enabled = false;
+    let p = super::page(&m, &Lists { blacklist: Some(&bl), ..Lists::default() }, &View { tab: Tab::Roster, ..view() }, &Flat);
+    assert!(!texts(&p).contains(&"已拉黑") && bl.get(&id).is_some(), "off: no mark, the entry stays");
+}
