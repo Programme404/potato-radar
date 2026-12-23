@@ -1,7 +1,7 @@
 //! The window edits it (read, change, write back, so an import in between is kept); 导入数据 merges a backup's in;
-//! 导入好友分组 puts the game's contact groups on as tags. The 黑名单 tag is the one blacklist group (game import,
-//! manual picks and 自动标记 all use it); 自动标记's switch and rating line live here too, and `hidden_tags` keeps
-//! where a tag came from without showing it.
+//! 导入好友分组 puts the game's contact groups on as tags. A note's tags also carry 自动标记's 海猴 / 脏车 / 大佬 marks,
+//! whose switches and lines live here; `hidden_tags` says whether an import from the game or from ApeRadar brought
+//! someone in, without showing it.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
@@ -10,35 +10,108 @@ use std::path::Path;
 pub const FILE: &str = "notes.json";
 /// Offered to every player before the user's own (user, 2026-12-17; "骂人的词不用"; "默认标签再加上脏车，白字").
 pub const QUICK: [&str; 9] = ["大佬", "好队友", "海猴", "演员", "坑", "挂机", "脏车", "白字", "黑名单"];
-/// The tag group of blacklisted players: game import, manual picks and 自动标记 all put this same tag on them.
+/// The tag group of blacklisted players: game import and manual picks put this tag on them.
 pub const BLACKLIST: &str = "黑名单";
-/// The hidden tag on a person whose 黑名单 tag came from the game's contact list (so the imports can be filtered
-/// out later); never drawn as a chip, a sticker or counted as a tag.
+/// The hidden tag on people imported from the game's contact list (so the imports can be filtered out later);
+/// never drawn as a chip, a sticker or counted as a tag.
 pub const FROM_GAME: &str = "from_game";
-/// The hidden tag on someone 自动标记 put the 黑名单 tag on: the only ones a re-judge of the records may take it off
-/// again (a manual, imported or game tag stays whatever the line says).
-pub const FROM_AUTO: &str = "from_auto";
+/// The hidden tag on people imported from an ApeRadar WatchList.json: a different source from `FROM_GAME`.
+pub const FROM_APERADAR: &str = "from_aperadar";
 /// Characters of a line, and of a tag the user makes.
 pub const TEXT_MAX: usize = 100;
 pub const TAG_MAX: usize = 8;
 
-/// 自动标记: reading a battle puts the 黑名单 tag on every player whose 评分 is under `below` (strictly).
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+/// The three tags 自动标记 puts on, in the order of `AutoMark`'s rules.
+pub const AUTO_TAGS: [&str; 3] = ["海猴", "脏车", "大佬"];
+
+pub const MONKEY_XP: f64 = 1000.0;
+pub const DIRTY_DIV3: f64 = 80.0;
+/// 脏车 needs a win rate strictly above this percent too (not adjustable).
+pub const DIRTY_WIN: f64 = 50.0;
+pub const BOSS_XP: f64 = 1300.0;
+
+/// What 自动标记 looks at in one player's account stats.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct AutoStats {
+    pub avg_xp: Option<f64>,
+    pub battles: Option<f64>,
+    pub win_rate: Option<f64>,
+    pub div3_battles: Option<f64>,
+}
+
+/// 自动标记: reading a battle tags 海猴 (avg XP under its line), 脏车 (three-division share above its line and
+/// win rate above `DIRTY_WIN`) and 大佬 (avg XP above its line), each rule switched on its own.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 #[serde(default)]
 pub struct AutoMark {
-    pub enabled: bool,
-    /// 评分 below this line; 750 by default (the bottom PR band's start).
-    pub below: f64,
+    pub monkey: bool,
+    /// Average base experience strictly under this grants 海猴; 1000 by default.
+    pub monkey_below: f64,
+    pub dirty: bool,
+    /// Triple-division share, percent, strictly over this grants 脏车; 80 by default.
+    pub dirty_div3: f64,
+    pub boss: bool,
+    /// Average base experience strictly over this grants 大佬; 1300 by default.
+    pub boss_above: f64,
 }
 impl Default for AutoMark {
     fn default() -> Self {
-        Self { enabled: false, below: 750.0 }
+        Self { monkey: false, monkey_below: MONKEY_XP, dirty: false, dirty_div3: DIRTY_DIV3, boss: false, boss_above: BOSS_XP }
     }
 }
 impl AutoMark {
-    /// Whether `rating` is low enough to be put into 黑名单 while the rule is switched on.
-    pub fn marks(&self, rating: Option<f64>) -> bool {
-        self.enabled && rating.is_some_and(|r| r.is_finite() && r < self.below)
+    /// The tags this player's stats earn from the rules that are switched on.
+    pub fn tags(&self, s: AutoStats) -> Vec<&'static str> {
+        let mut tags = Vec::new();
+        if self.monkey && s.avg_xp.is_some_and(|xp| xp.is_finite() && xp < self.monkey_below) {
+            tags.push(AUTO_TAGS[0]);
+        }
+        if self.dirty {
+            if let (Some(battles), Some(win_rate), Some(div3)) = (s.battles, s.win_rate, s.div3_battles) {
+                if battles > 0.0 && div3.is_finite() && div3 / battles * 100.0 > self.dirty_div3 && win_rate > DIRTY_WIN {
+                    tags.push(AUTO_TAGS[1]);
+                }
+            }
+        }
+        if self.boss && s.avg_xp.is_some_and(|xp| xp.is_finite() && xp > self.boss_above) {
+            tags.push(AUTO_TAGS[2]);
+        }
+        tags
+    }
+    pub fn enabled(&self, rule: usize) -> bool {
+        match rule {
+            0 => self.monkey,
+            1 => self.dirty,
+            2 => self.boss,
+            _ => false,
+        }
+    }
+    pub fn set_enabled(&mut self, rule: usize, on: bool) {
+        match rule {
+            0 => self.monkey = on,
+            1 => self.dirty = on,
+            2 => self.boss = on,
+            _ => {}
+        }
+    }
+    pub fn threshold(&self, rule: usize) -> f64 {
+        match rule {
+            0 => self.monkey_below,
+            1 => self.dirty_div3,
+            2 => self.boss_above,
+            _ => 0.0,
+        }
+    }
+    pub fn set_threshold(&mut self, rule: usize, value: f64) {
+        match rule {
+            0 => self.monkey_below = value,
+            1 => self.dirty_div3 = value,
+            2 => self.boss_above = value,
+            _ => {}
+        }
+    }
+    pub fn any_enabled(&self) -> bool {
+        self.monkey || self.dirty || self.boss
     }
 }
 
@@ -193,13 +266,7 @@ impl Notes {
     /// Puts `tag` on him, or takes it off.
     pub fn toggle(&mut self, account: &str, name: &str, tag: &str, now: u64) {
         self.change(account, name, now, |n| match n.tags.iter().position(|t| t == tag) {
-            Some(i) => {
-                drop(n.tags.remove(i));
-                // the game-import mark belongs to the 黑名单 tag only: taking the tag off takes the mark off
-                if tag == BLACKLIST {
-                    n.hidden_tags.retain(|h| h != FROM_GAME && h != FROM_AUTO);
-                }
-            }
+            Some(i) => drop(n.tags.remove(i)),
             None => n.tags.push(tag.into()),
         });
     }
@@ -273,9 +340,6 @@ impl Notes {
         self.people.retain(|_, n| {
             let before = n.tags.len();
             n.tags.retain(|t| t != tag);
-            if tag == BLACKLIST {
-                n.hidden_tags.retain(|h| h != FROM_GAME && h != FROM_AUTO);
-            }
             let had = n.tags.len() < before;
             if had {
                 lost += 1;
@@ -664,19 +728,46 @@ mod tests {
     }
 
     #[test]
-    fn auto_mark_is_off_by_default_and_starts_at_750() {
+    fn auto_mark_rules_default_to_1000_80_1300_and_keep_strict_bounds() {
         let n = Notes::default();
-        assert!(!n.auto_mark.enabled);
-        assert_eq!(n.auto_mark.below, 750.0);
-        assert!(!n.auto_mark.marks(Some(100.0)), "off: nothing is marked");
+        assert!(!n.auto_mark.any_enabled());
+        assert_eq!((n.auto_mark.monkey_below, n.auto_mark.dirty_div3, n.auto_mark.boss_above), (1000.0, 80.0, 1300.0));
+        assert!(n.auto_mark.tags(AutoStats { avg_xp: Some(1.0), ..AutoStats::default() }).is_empty(), "off: nothing is marked");
         let old = Notes::parse(br#"{"people":{},"custom":[]}"#).unwrap();
         assert_eq!(old.auto_mark, AutoMark::default());
-        let mut n = Notes::default();
-        n.auto_mark = AutoMark { enabled: true, below: 900.5 };
-        assert!(n.auto_mark.marks(Some(900.4)) && !n.auto_mark.marks(Some(900.5)));
-        assert!(!n.auto_mark.marks(None) && !n.auto_mark.marks(Some(f64::NAN)));
-        let back = Notes::parse(&serde_json::to_vec(&n).unwrap()).unwrap();
-        assert_eq!(back.auto_mark, n.auto_mark);
+
+        let monkey = AutoMark { monkey: true, ..AutoMark::default() };
+        let xp = |v| AutoStats { avg_xp: Some(v), ..AutoStats::default() };
+        assert_eq!(monkey.tags(xp(999.9)), ["海猴"]);
+        assert!(monkey.tags(xp(1000.0)).is_empty());
+        assert!(monkey.tags(AutoStats::default()).is_empty());
+        assert!(monkey.tags(xp(f64::NAN)).is_empty());
+
+        let boss = AutoMark { boss: true, ..AutoMark::default() };
+        assert_eq!(boss.tags(xp(1300.1)), ["大佬"]);
+        assert!(boss.tags(xp(1300.0)).is_empty());
+
+        let dirty = AutoMark { dirty: true, ..AutoMark::default() };
+        let stats = |b: f64, d: f64, w: f64| AutoStats { battles: Some(b), div3_battles: Some(d), win_rate: Some(w), ..AutoStats::default() };
+        assert_eq!(dirty.tags(stats(100.0, 81.0, 50.1)), ["脏车"]);
+        assert!(dirty.tags(stats(100.0, 80.0, 51.0)).is_empty(), "strictly over 80%");
+        assert!(dirty.tags(stats(100.0, 90.0, 50.0)).is_empty(), "strictly over 50%");
+        assert!(dirty.tags(stats(0.0, 0.0, 60.0)).is_empty());
+        assert!(dirty.tags(AutoStats { battles: Some(100.0), win_rate: Some(60.0), ..AutoStats::default() }).is_empty(), "no three-division data");
+
+        let mut mark = AutoMark { monkey: true, boss: true, dirty: true, ..AutoMark::default() };
+        assert_eq!(mark.tags(AutoStats { avg_xp: Some(1400.0), ..AutoStats::default() }), ["大佬"]);
+        mark.set_enabled(0, false);
+        mark.set_enabled(2, false);
+        mark.set_threshold(1, 90.0);
+        assert_eq!((mark.enabled(0), mark.enabled(2), mark.threshold(1)), (false, false, 90.0));
+        let notes = Notes { auto_mark: mark, ..Notes::default() };
+        let back = Notes::parse(&serde_json::to_vec(&notes).unwrap()).unwrap();
+        assert_eq!(back.auto_mark, mark);
+        let serialized = serde_json::to_value(&notes).unwrap();
+        assert_eq!(serialized["auto_mark"]["monkey_below"], 1000.0);
+        assert_eq!(serialized["auto_mark"]["dirty_div3"], 90.0);
+        assert_eq!(serialized["auto_mark"]["boss_above"], 1300.0);
     }
 
     #[test]
@@ -686,24 +777,23 @@ mod tests {
         assert_eq!(n.import(&groups, 1), 2);
         assert!(!n.has_hidden("1", FROM_GAME));
         assert!(n.hide("1", FROM_GAME) && !n.hide("1", FROM_GAME));
+        assert!(n.hide("1", FROM_APERADAR));
         assert!(!n.hide("missing", FROM_GAME), "a hidden tag alone does not create a note");
         assert_eq!(n.get("1").unwrap().tags, [BLACKLIST], "hidden tag is not a visible tag");
         assert_eq!(n.with_hidden(FROM_GAME).iter().map(|r| r.0).collect::<Vec<_>>(), ["1"]);
-        assert_eq!(n.choices("1").iter().filter(|t| **t == FROM_GAME).count(), 0);
-        // the hidden mark goes with the visible blacklist tag
-        n.toggle("1", "a", BLACKLIST, 2);
+        assert_eq!(n.with_hidden(FROM_APERADAR).iter().map(|r| r.0).collect::<Vec<_>>(), ["1"]);
+        assert_eq!(n.choices("1").iter().filter(|t| **t == FROM_GAME || **t == FROM_APERADAR).count(), 0);
+        // the hidden mark is where an import came from, not part of a visible tag: dropping a tag leaves it
+        n.toggle("1", "a", BLACKLIST, 2); // the only visible tag goes: so does the note
         assert!(n.get("1").is_none());
         n.import(&groups, 3);
         n.hide("2", FROM_GAME);
         n.toggle("2", "b", "大佬", 4);
         n.drop_tag(BLACKLIST);
         assert!(n.get("2").is_some_and(|x| x.tags == ["大佬"]));
-        assert!(!n.has_hidden("2", FROM_GAME));
-        // dropping another tag leaves the hidden mark alone
-        n.toggle("2", "b", BLACKLIST, 5);
-        n.hide("2", FROM_GAME);
-        n.drop_tag("大佬");
-        assert!(n.has_hidden("2", FROM_GAME));
+        assert!(n.has_hidden("2", FROM_GAME), "hidden source stays while the note stays");
+        n.toggle("2", "b", "大佬", 5);
+        assert!(n.get("2").is_none(), "the last visible tag gone: the note and its hidden marks go");
         // a backup merge keeps the hidden tag
         let mut mine = Notes::default();
         mine.toggle("8", "h", "好队友", 1);
@@ -714,7 +804,7 @@ mod tests {
     }
 
     #[test]
-    fn blacklist_is_a_quick_tag_shared_by_import_and_auto_marking() {
+    fn blacklist_is_a_quick_tag_shared_by_import_and_manual_picks() {
         assert!(QUICK.contains(&BLACKLIST));
         assert_eq!(QUICK.len(), 9);
         let mut n = Notes::default();

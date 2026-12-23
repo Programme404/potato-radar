@@ -329,11 +329,11 @@ pub struct Radar {
     found_targets: Vec<String>,
     found_from: ImportFrom,
     mod_at: String,
-    /// Accounts 自动标记 has already looked at in the live battle, and those the user took the 黑名单 tag off in this
-    /// battle: neither gets it again by the next stats update. Cleared when a new battle comes in.
+    /// Accounts 自动标记 has already looked at in the live battle, and those the user took one of its tags off in
+    /// this battle: neither gets them again by the next stats update. Cleared when a new battle comes in.
     bl_seen: std::collections::BTreeSet<String>,
     bl_dropped: std::collections::BTreeSet<String>,
-    /// 小本本 → 自动标记「黑名单」: its card unfolded, why the last line typed was not taken, and the message of the
+    /// 小本本 → 自动标记: its card unfolded, why the last threshold typed was not taken, and the message of the
     /// last one-click re-mark of the local records with the time (on the app's clock) it is on show until.
     bl_open: bool,
     bl_error: String,
@@ -1816,13 +1816,14 @@ impl Radar {
             Hit::NoteTag(i) => {
                 if let Some((account, name, _)) = self.noted() {
                     let tag = self.notes.choices(&account).get(i).map(|t| t.to_string());
-                    let was = self.notes.has_tag(&account, notes::BLACKLIST);
+                    let auto_tag = tag.as_deref().filter(|t| notes::AUTO_TAGS.contains(t)).map(str::to_string);
+                    let was = auto_tag.as_deref().is_some_and(|t| self.notes.has_tag(&account, t));
                     if let Some(t) = &tag {
                         self.note(&account, &name, |n, now| n.toggle(&account, &name, t, now));
                     }
-                    // taking 黑名单 off by hand in the live battle: 自动标记 does not put it back in this battle
-                    if tag.as_deref() == Some(notes::BLACKLIST) {
-                        let on = self.notes.has_tag(&account, notes::BLACKLIST);
+                    // taking an 自动标记 tag off by hand in the live battle: it is not put back in this battle
+                    if let Some(t) = auto_tag.as_deref() {
+                        let on = self.notes.has_tag(&account, t);
                         let live = self.live.battle.as_ref().is_some_and(|b| b.everyone().any(|p| p.account_id.as_deref() == Some(account.as_str())));
                         if live {
                             if was && !on {
@@ -1846,9 +1847,9 @@ impl Radar {
                 self.view.note_all = !self.view.note_all;
                 self.reset_bar_hint();
             }
-            Hit::BlEnabled => {
-                let on = !self.notes.auto_mark.enabled;
-                self.note("", "", |n, _| n.auto_mark.enabled = on);
+            Hit::BlRule(rule) if rule < notes::AUTO_TAGS.len() => {
+                let on = !self.notes.auto_mark.enabled(rule);
+                self.note("", "", |n, _| n.auto_mark.set_enabled(rule, on));
                 if on {
                     // newly switched on: the rule reads the roster on show now, too
                     self.bl_seen.clear();
@@ -1856,7 +1857,9 @@ impl Radar {
                 }
                 self.reset_bar_hint();
             }
-            Hit::BlThreshold => self.type_threshold(),
+            Hit::BlRule(_) => {}
+            Hit::BlThreshold(rule) if rule < notes::AUTO_TAGS.len() => self.type_threshold(rule),
+            Hit::BlThreshold(_) => {}
             Hit::BlFold => {
                 self.bl_open = !self.bl_open;
                 self.reset_bar_hint();
@@ -2218,16 +2221,16 @@ impl Radar {
             return;
         }
         let mut changed = 0;
-        // people the game's own contact list put into 黑名单 carry the hidden source tag, for filtering them out later
-        let from_game: Vec<String> = if self.found_from == ImportFrom::Contacts {
-            groups.iter().filter(|g| g.tag == notes::BLACKLIST).flat_map(|g| g.people.iter().map(|p| p.0.clone())).collect()
-        } else {
-            Vec::new()
+        // everyone an external import brings in carries its source: the game's contacts or ApeRadar's WatchList
+        let source = match self.found_from {
+            ImportFrom::Contacts => notes::FROM_GAME,
+            ImportFrom::WatchList => notes::FROM_APERADAR,
         };
+        let imported: Vec<String> = groups.iter().flat_map(|g| g.people.iter().map(|p| p.0.clone())).collect();
         self.note("", "", |n, now| {
             changed = n.import(&groups, now);
-            for account in &from_game {
-                n.hide(account, notes::FROM_GAME);
+            for account in &imported {
+                n.hide(account, source);
             }
         });
         let each: Vec<String> = groups
@@ -2271,15 +2274,15 @@ impl Radar {
         }
     }
 
-    /// 自动标记「黑名单」: reads the live battle's roster and puts the 黑名单 tag on players whose 评分 is under the
-    /// line while the rule is on. `bl_seen`/`bl_dropped` are per battle (see the fields). Writes only when it marks
-    /// someone. Hidden stats, bots, the user and rows without a 评分 are left alone.
+    /// 自动标记: reads the live battle's roster and puts 海猴 / 脏车 / 大佬 on the players matching each rule that is
+    /// switched on. `bl_seen`/`bl_dropped` are per battle. Writes only when it marks someone. Hidden stats, bots, the
+    /// user and rows whose stats are not in yet are left alone until they are.
     fn auto_mark(&mut self) {
-        if !self.notes.auto_mark.enabled {
+        if !self.notes.auto_mark.any_enabled() {
             return;
         }
         let Some(b) = self.live.battle.as_ref() else { return };
-        let mut candidates: Vec<(String, String, Option<f64>)> = Vec::new();
+        let mut candidates: Vec<(String, String, notes::AutoStats)> = Vec::new();
         let mut decided: Vec<String> = Vec::new();
         for p in b.everyone() {
             if p.is_self || p.status == "bot" {
@@ -2289,82 +2292,86 @@ impl Radar {
             if self.bl_seen.contains(id) || self.bl_dropped.contains(id) {
                 continue;
             }
-            // a row still waiting for its stats is looked at again when an update brings them
-            if p.score.is_some() || !p.pending.iter().any(|w| w == "stats") {
-                decided.push(id.to_string());
-                candidates.push((id.to_string(), p.name.clone(), p.score));
+            // wait until the base stats and the extras (deep stats carry 三排场次) are in; a row still waiting is
+            // looked at again when an update brings them
+            if p.pending.iter().any(|w| w == "stats" || w == "extras") {
+                continue;
             }
+            decided.push(id.to_string());
+            candidates.push((id.to_string(), p.name.clone(), auto_stats(p)));
         }
         if decided.is_empty() {
             return;
         }
         self.bl_seen.extend(decided);
-        let adds: Vec<(String, String)> = candidates
-            .iter()
-            .filter(|(account, _, rating)| self.notes.auto_mark.marks(*rating) && !self.notes.has_tag(account, notes::BLACKLIST))
-            .map(|(account, name, _)| (account.clone(), name.clone()))
-            .collect();
+        let mut adds: Vec<(String, String, &'static str)> = Vec::new();
+        for (account, name, stats) in &candidates {
+            for tag in self.notes.auto_mark.tags(*stats) {
+                if !self.notes.has_tag(account, tag) {
+                    adds.push((account.clone(), name.clone(), tag));
+                }
+            }
+        }
         if adds.is_empty() {
             return;
         }
         self.note("", "", |n, now| {
-            for (account, name) in &adds {
-                n.make(account, name, notes::BLACKLIST, now);
-                n.hide(account, notes::FROM_AUTO);
+            for (account, name, tag) in &adds {
+                n.make(account, name, tag, now);
             }
         });
     }
 
-    /// 自动标记's line: the number typed in the box (`Typed::Threshold`), taken as an ordinary non-negative 评分 when
-    /// it is a number from 0 to 9999. A new line checks the battle on show at once when the rule is on.
-    fn set_auto_mark_below(&mut self, typed: &str) {
-        let value = typed.trim().replace(',', "").parse::<f64>().ok().filter(|v| v.is_finite() && (0.0..=9999.0).contains(v));
+    /// 自动标记's threshold `rule` (0 海猴, 1 脏车, 2 大佬): the number typed in the box (`Typed::Threshold(rule)`).
+    /// 海猴 and 大佬 take 0–9999, 脏车's percent 0–100. A new value checks the battle on show at once.
+    fn set_auto_mark_threshold(&mut self, rule: usize, typed: &str) {
+        let max = if rule == 1 { 100.0 } else { 9999.0 };
+        let value = typed.trim().replace(',', "").parse::<f64>().ok().filter(|v| v.is_finite() && (0.0..=max).contains(v));
         let Some(value) = value else {
-            self.bl_error = crate::lang::t("请输入 0–9999 的数字").into_owned();
+            self.bl_error = crate::lang::t(if rule == 1 { "请输入 0–100 的百分比" } else { "请输入 0–9999 的数字" }).into_owned();
             self.bump_scene();
             self.reset_bar_hint();
             return;
         };
         self.bl_error.clear();
-        self.note("", "", |n, _| n.auto_mark.below = value);
-        if self.notes.auto_mark.enabled {
-            // the new line applies to the battle on show now
+        self.note("", "", |n, _| n.auto_mark.set_threshold(rule, value));
+        if self.notes.auto_mark.any_enabled() {
+            // the new value applies to the battle on show now
             self.bl_seen.clear();
             self.auto_mark();
         }
         self.reset_bar_hint();
     }
 
-    /// The one-line box over the rating line in 自动标记「黑名单」: on its own thread, as the note boxes are; what is
-    /// typed comes back as `News::Noted(Typed::Threshold)`. One box at a time (they share `noting` and `note_hwnd`).
-    fn type_threshold(&mut self) {
+    /// The one-line box over one of the three thresholds in 自动标记: on its own thread, as the note boxes are; what
+    /// is typed comes back as `News::Noted(Typed::Threshold(rule))`. One box at a time.
+    fn type_threshold(&mut self, rule: usize) {
         let Some((post, waker)) = self.post.clone() else { return };
-        let Some(mut at) = self.hits.borrow().iter().find(|h| h.1 == Hit::BlThreshold).map(|h| h.0) else { return };
+        let Some(mut at) = self.hits.borrow().iter().find(|h| h.1 == Hit::BlThreshold(rule)).map(|h| h.0) else { return };
         if self.noting.swap(true, Ordering::AcqRel) {
             return;
         }
         (at.y, at.w, at.h) = (at.y - 2.0, at.w.max(160.0), at.h + 4.0);
-        let text = self.notes.auto_mark.below.to_string();
+        let text = self.notes.auto_mark.threshold(rule).to_string();
         input::arm_multiline(&self.note_hwnd);
         let (owner, scale, noting, hwnd_slot) = (dialog::owner(), self.view.scale.max(0.5), self.noting.clone(), self.note_hwnd.clone());
         std::thread::spawn(move || {
             let got = input::ask(owner, at, scale, &text, 10, hwnd_slot);
-            finish_note(&post, || waker.wake(), &noting, String::new(), String::new(), Typed::Threshold, &text, got);
+            finish_note(&post, || waker.wake(), &noting, String::new(), String::new(), Typed::Threshold(rule), &text, got);
         });
     }
 
-    /// 从本地对局记录一键标记: re-judges everyone found in the local battle records against the current rating line.
-    /// Players under it get the 黑名单 tag (and the hidden `FROM_AUTO` source tag); a player over it loses the tag
-    /// only if 自动标记 put it on (FROM_AUTO, and not also imported from the game) — a manual or game tag stays. The
-    /// latest 评分 seen for an account in the records is used; a player without one is left as he is. Counts how many
-    /// people's tag state changed and puts the result beside the button for two seconds.
+    /// 从本地对局记录一键标记: re-judges everyone found in the local battle records against the rules that are switched
+    /// on. Each such rule's tag is put on a player its line matches and taken off one it does not; tags of rules
+    /// that are off are left alone. The newest record's stats for an account are used; one with none is left as he
+    /// is. Counts how many people's tag state changed and puts the result beside the button for two seconds.
     fn recheck_history(&mut self) {
         if self.history.is_none() {
             // the page asks for /history when it opens; nothing to judge until that answer comes
             self.fetch(|port| get::<Vec<Past>>(port, "/history").map(|h| News::History(h.into_iter().map(Past::settled).collect())));
             return;
         }
-        let mut seen: std::collections::BTreeMap<String, (String, Option<f64>)> = Default::default();
+        let mut seen: std::collections::BTreeMap<String, (String, Option<notes::AutoStats>)> = Default::default();
         for past in self.history.iter().flatten() {
             for p in past.battle.everyone() {
                 if p.is_self || p.status == "bot" {
@@ -2372,26 +2379,35 @@ impl Radar {
                 }
                 let Some(id) = p.account_id.as_deref().filter(|a| a.parse::<u64>().is_ok_and(|n| n > 0)) else { continue };
                 let entry = seen.entry(id.to_string()).or_insert_with(|| (p.name.clone(), None));
-                // the newest record first: the first 评分 seen for him is the latest one known
-                if entry.1.is_none() {
-                    entry.1 = p.score;
+                if entry.1.is_none() && p.overall.is_some() {
+                    // the newest record first: the first stats seen for him are the latest ones known
+                    entry.1 = Some(auto_stats(p));
                 }
             }
         }
-        let below = self.notes.auto_mark.below;
+        let auto = self.notes.auto_mark;
         let mut changed = 0usize;
         self.note("", "", |n, now| {
-            for (account, (name, rating)) in &seen {
-                let Some(rating) = rating else { continue };
-                let under = *rating < below;
-                let tagged = n.has_tag(account, notes::BLACKLIST);
-                if under && !tagged {
-                    n.make(account, name, notes::BLACKLIST, now);
-                    n.hide(account, notes::FROM_AUTO);
-                    changed += 1;
-                } else if !under && tagged && n.has_hidden(account, notes::FROM_AUTO) && !n.has_hidden(account, notes::FROM_GAME) {
-                    // only what 自动标记 put on is taken off; 手动 and game tags are never removed here
-                    n.toggle(account, name, notes::BLACKLIST, now);
+            for (account, (name, stats)) in &seen {
+                let Some(stats) = stats else { continue };
+                let want = auto.tags(*stats);
+                let mut person_changed = false;
+                for (rule, tag) in notes::AUTO_TAGS.iter().enumerate() {
+                    if !auto.enabled(rule) {
+                        continue;
+                    }
+                    let has = n.has_tag(account, tag);
+                    if want.contains(tag) {
+                        if !has {
+                            n.make(account, name, tag, now);
+                            person_changed = true;
+                        }
+                    } else if has {
+                        n.toggle(account, name, tag, now);
+                        person_changed = true;
+                    }
+                }
+                if person_changed {
                     changed += 1;
                 }
             }
@@ -2698,6 +2714,16 @@ fn after_update(had: bool, seen: &str, running: &str) -> Option<&'static str> {
 }
 
 /// Where an install was found and when it was last played; `auto` when the server follows it without being told to.
+/// What 自动标记 looks at in a battle's row: the account stats the view carries (None when not read).
+fn auto_stats(p: &crate::battle::Player) -> notes::AutoStats {
+    p.overall.as_ref().map_or_else(notes::AutoStats::default, |o| notes::AutoStats {
+        avg_xp: o.avg_xp,
+        battles: Some(o.battles),
+        win_rate: Some(o.win_rate),
+        div3_battles: o.div3_battles,
+    })
+}
+
 fn game_note(g: &Found, now: std::time::SystemTime, auto: bool) -> String {
     let source = match g.source {
         Source::GameCenter => "WG 游戏中心",
@@ -3102,14 +3128,14 @@ impl App for Radar {
                             self.reset_bar_hint();
                             self.bump_scene();
                         }
-                    } else if let Typed::Threshold = what {
-                        self.set_auto_mark_below(&typed);
+                    } else if let Typed::Threshold(rule) = what {
+                        self.set_auto_mark_threshold(rule, &typed);
                     } else {
                         self.note(&account, &name, |n, now| match what {
                             Typed::Tag => n.make(&account, &name, &typed, now),
                             Typed::Add(place) => n.add(&account, &name, &typed, &place, now),
                             Typed::Edit(i) => n.edit(&account, &name, i, &typed, now),
-                            Typed::MapTag(_) | Typed::Threshold => unreachable!(),
+                            Typed::MapTag(_) | Typed::Threshold(_) => unreachable!(),
                         });
                     }
                 }

@@ -978,9 +978,10 @@ fn the_games_groups_are_put_on() {
     assert_eq!(r.notes.people.len(), 2);
     assert_eq!(r.contacts, "新贴了 2 人 · 黑名单 1 · DAlao 1");
     assert!(r.found.is_empty() && r.view.pick == 0);
-    // the game's own black list carries the hidden source tag; the other groups imported beside it do not
-    assert!(r.notes.has_hidden("3", radar_core::notes::FROM_GAME));
-    assert!(!r.notes.has_hidden("1", radar_core::notes::FROM_GAME) && !r.notes.has_hidden("2", radar_core::notes::FROM_GAME));
+    // everything the game import brought in carries its hidden source tag, whichever group it came from
+    assert!(r.notes.has_hidden("1", radar_core::notes::FROM_GAME) && r.notes.has_hidden("3", radar_core::notes::FROM_GAME));
+    assert!(!r.notes.has_hidden("2", radar_core::notes::FROM_GAME), "group 好友 was not picked, so 2 was not imported");
+    assert!(!r.notes.has_hidden("1", radar_core::notes::FROM_APERADAR));
     assert_eq!(r.notes.get("3").unwrap().tags, ["黑名单"]);
     // the window asking before the mod goes in: 不装 closes it and says so
     r.view.mod_ask = Some(crate::view::Ask::Notes);
@@ -1008,6 +1009,8 @@ fn aperadar_watchlist_groups_are_picked_and_imported() {
     assert_eq!(r.notes.get("2025245964").unwrap().tags, ["负面"]);
     assert_eq!(r.notes.get("3006189049").unwrap().tags, ["外挂/脚本"]);
     assert!(r.notes.get("100").is_none());
+    assert!(r.notes.has_hidden("2025245964", radar_core::notes::FROM_APERADAR) && r.notes.has_hidden("3006189049", radar_core::notes::FROM_APERADAR));
+    assert!(!r.notes.has_hidden("2025245964", radar_core::notes::FROM_GAME), "ApeRadar has a source tag of its own");
     assert_eq!(r.watchlist, "新贴了 2 人 · 负面 1 · 外挂/脚本 1");
     assert!(r.contacts.is_empty() && r.found.is_empty() && r.view.pick == 0);
     // error message clears stale picker and lands on watchlist row
@@ -1053,7 +1056,7 @@ fn aperadar_watchlist_can_remap_target_tags() {
     assert_eq!(r.notes.get("100").unwrap().tags, ["大佬"]);
     assert_eq!(r.notes.get("200").unwrap().tags, ["黑名单"]);
     assert_eq!(r.notes.get("300").unwrap().tags, ["挂哥"]);
-    assert!(!r.notes.has_hidden("200", radar_core::notes::FROM_GAME), "ApeRadar's map to 黑名单 is not a game import");
+    assert!(r.notes.has_hidden("200", radar_core::notes::FROM_APERADAR) && !r.notes.has_hidden("200", radar_core::notes::FROM_GAME), "ApeRadar's map to 黑名单 is an ApeRadar import, not a game one");
     assert!(!r.notes.custom.contains(&"大佬".to_string()), "QUICK tag must not duplicate into custom");
     assert!(r.notes.custom.contains(&"挂哥".to_string()));
     assert_eq!(r.watchlist, "新贴了 3 人 · 大佬 1 · 黑名单 1 · 挂哥 1");
@@ -3441,162 +3444,158 @@ fn toggle_new_win_model_updates_pref_without_restarting_server() {
     assert!(r.view.prefs.new_win_model);
 }
 
-/// 自动标记「黑名单」: reads a live battle's roster only while switched on, puts the ordinary 黑名单 tag on players
-/// under the line (750 by default), and leaves the user, bots, hidden rows and a hand-unmarked player alone.
+/// 自动标记: 海猴 / 脏车 / 大佬 each have their own switch; reading a live battle's roster puts only the matching
+/// tags on, leaving the user, hidden rows and boundary values alone, and leaves no hidden source tag.
 #[test]
-fn auto_mark_puts_the_blacklist_tag_on_under_the_line_only_when_switched_on() {
-    use radar_core::notes::{BLACKLIST, FROM_AUTO, FROM_GAME};
+fn auto_mark_marks_the_three_rules_each_with_its_own_switch() {
+    use std::collections::BTreeSet;
     let (tell, news) = channel();
     let mut r = Radar::bare(0, Box::new(Flat), news, None, Saved::default());
     let mut b = crate::view::tests::fixture();
-    b.allies.players[1].score = Some(10.0); // the user, low on purpose: never marks himself
-    let me = b.allies.players[1].account_id.clone().unwrap();
-    let low_ally = b.allies.players[0].account_id.clone().unwrap();
-    let high = b.allies.players[4].account_id.clone().unwrap(); // 1191.86
-    let low_enemy = b.enemies.players[0].account_id.clone().unwrap(); // 694.66
-    let just_over = b.enemies.players[3].account_id.clone().unwrap(); // 757.96: not under 750
-    let hidden = b.enemies.players[2].account_id.clone().unwrap();
-    let fresh = b.enemies.players[1].account_id.clone().unwrap(); // 1361.91 for now
-    let others = [b.allies.players[2].account_id.clone().unwrap(), b.allies.players[5].account_id.clone().unwrap(), b.enemies.players[5].account_id.clone().unwrap()];
+    let set = |b: &mut crate::battle::Battle, allies: bool, i: usize, xp: f64, battles: f64, wr: f64, div3: f64| {
+        let p = if allies { &mut b.allies.players[i] } else { &mut b.enemies.players[i] };
+        let o = p.overall.as_mut().unwrap();
+        (o.avg_xp, o.battles, o.win_rate, o.div3_battles) = (Some(xp), battles, wr, Some(div3));
+    };
+    set(&mut b, true, 0, 900.0, 100.0, 45.0, 0.0); // 海猴 only
+    set(&mut b, true, 1, 500.0, 100.0, 40.0, 90.0); // the user: never marked
+    set(&mut b, true, 2, 1200.0, 100.0, 60.0, 85.0); // 脏车 only
+    set(&mut b, true, 4, 1400.0, 200.0, 45.0, 0.0); // 大佬 only
+    set(&mut b, true, 5, 1000.0, 100.0, 50.0, 80.0); // every boundary exactly: no mark
+    set(&mut b, false, 0, 999.0, 100.0, 50.0, 0.0); // 海猴 (just under)
+    set(&mut b, false, 1, 1200.0, 100.0, 50.0, 90.0); // win rate exactly 50: not 脏车
+    set(&mut b, false, 3, 1200.0, 100.0, 50.1, 81.0); // 脏车
+    set(&mut b, false, 4, 1300.0, 100.0, 55.0, 0.0); // 大佬 line exact: not marked
+    set(&mut b, false, 5, 1300.1, 100.0, 55.0, 0.0); // 大佬
+    let id = |b: &crate::battle::Battle, allies: bool, i: usize| if allies { b.allies.players[i].account_id.clone().unwrap() } else { b.enemies.players[i].account_id.clone().unwrap() };
+    let (a0, a2, a4, a5, me) = (id(&b, true, 0), id(&b, true, 2), id(&b, true, 4), id(&b, true, 5), id(&b, true, 1));
+    let (e0, e1, e3, e4, e5) = (id(&b, false, 0), id(&b, false, 1), id(&b, false, 3), id(&b, false, 4), id(&b, false, 5));
+    let hidden = id(&b, true, 3);
 
-    // off by default, 750 by default: the battle is read but nobody gets a tag
-    assert!(!r.notes.auto_mark.enabled && r.notes.auto_mark.below == 750.0);
+    assert!(!r.notes.auto_mark.any_enabled());
     tell.send(News::Battle(r.live_starts(), b.clone(), Vec::new())).unwrap();
     r.woken();
-    assert!(r.notes.people.is_empty());
+    assert!(r.notes.people.is_empty(), "all off: nothing is marked");
 
-    r.click(Hit::BlEnabled); // on, reading the roster on show at once
-    assert!(r.notes.auto_mark.enabled);
-    for id in [&low_ally, &low_enemy].into_iter().chain(&others) {
-        assert!(r.notes.has_tag(id, BLACKLIST), "under 750: {id}");
+    r.click(Hit::BlRule(0)); // 海猴 on: the battle on show is scanned at once
+    assert!(r.notes.auto_mark.monkey);
+    assert!(r.notes.has_tag(&a0, "海猴") && r.notes.has_tag(&e0, "海猴"));
+    assert_eq!(r.notes.people.len(), 2, "{:?}", r.notes.people.keys().collect::<Vec<_>>());
+    assert!(!r.notes.has_tag(&me, "海猴") && !r.notes.has_tag(&hidden, "海猴"));
+
+    r.click(Hit::BlRule(1)); // 脏车
+    assert!(r.notes.has_tag(&a2, "脏车") && r.notes.has_tag(&e3, "脏车"));
+    assert!(!r.notes.has_tag(&e1, "脏车"), "win rate exactly 50 is not above 50");
+    assert!(!r.notes.has_tag(&a5, "脏车"), "80% exactly is not above 80");
+    r.click(Hit::BlRule(2)); // 大佬
+    assert!(r.notes.has_tag(&a4, "大佬") && r.notes.has_tag(&e5, "大佬"));
+    assert!(!r.notes.has_tag(&e4, "大佬"), "1300 exactly is not above 1300");
+    assert!(!r.notes.has_tag(&a5, "海猴") && !r.notes.has_tag(&a5, "大佬"), "1000 / 1300 exactly are not marked");
+    for bad in [&a2, &e3] {
+        assert!(!r.notes.has_tag(bad, "大佬") && !r.notes.has_tag(bad, "海猴"));
     }
-    assert!(!r.notes.has_tag(&just_over, BLACKLIST), "757.96 is not under 750");
-    assert!(!r.notes.has_tag(&high, BLACKLIST) && !r.notes.has_tag(&me, BLACKLIST) && !r.notes.has_tag(&hidden, BLACKLIST));
-    assert_eq!(r.notes.people.len(), 5, "{:?}", r.notes.people.keys().collect::<Vec<_>>());
-    assert!(!r.notes.has_hidden(&low_ally, FROM_GAME), "an automatic mark is not a game import");
-    assert!(r.notes.has_hidden(&low_ally, FROM_AUTO) && r.notes.has_hidden(&low_enemy, FROM_AUTO), "自动标记's own source tag");
-    assert!(!r.notes.has_hidden(&me, FROM_AUTO), "the user was not marked");
+    assert!(!r.notes.has_tag(&me, "海猴") && !r.notes.has_tag(&me, "脏车") && !r.notes.has_tag(&me, "大佬"));
+    let expected: BTreeSet<&str> = [a0.as_str(), e0.as_str(), a2.as_str(), e3.as_str(), a4.as_str(), e5.as_str()].into_iter().collect();
+    let got: BTreeSet<&str> = r.notes.people.keys().map(String::as_str).collect();
+    assert_eq!(got, expected);
+    assert!(r.notes.people.values().all(|n| n.hidden_tags.is_empty()), "自动标记 no longer leaves a hidden source tag");
 
-    // off: a later update of the same battle gives nobody new the tag
-    r.click(Hit::BlEnabled);
-    assert!(!r.notes.auto_mark.enabled);
-    let mut b2 = b.clone();
-    b2.enemies.players[1].score = Some(100.0);
-    tell.send(News::Update(r.live_starts(), b2.clone())).unwrap();
+    // a new threshold (1500 for 海猴) applies to the battle on show at once; 1300.0 now earns 海猴 too
+    tell.send(News::Noted(String::new(), String::new(), Typed::Threshold(0), "1500".into())).unwrap();
     r.woken();
-    assert!(!r.notes.has_tag(&fresh, BLACKLIST));
-
-    // on again: the roster on show is checked at once, and the fresh low score gets it
-    r.click(Hit::BlEnabled);
-    assert!(r.notes.has_tag(&fresh, BLACKLIST));
-
-    // a line typed in: 1200 pulls in the 1191.86 ally and rechecks the battle on show now
-    tell.send(News::Noted(String::new(), String::new(), Typed::Threshold, "1200".into())).unwrap();
+    assert_eq!(r.notes.auto_mark.monkey_below, 1500.0);
+    assert!(r.notes.has_tag(&e4, "海猴"), "threshold changed, current battle re-checked");
+    // a percent outside 0–100 is refused and says so; the dirty line stays
+    tell.send(News::Noted(String::new(), String::new(), Typed::Threshold(1), "101".into())).unwrap();
     r.woken();
-    assert_eq!(r.notes.auto_mark.below, 1200.0);
-    assert!(r.notes.has_tag(&high, BLACKLIST), "changed line checks the current battle");
-    assert!(r.notes.has_tag(&just_over, BLACKLIST));
-    // a line that is not a number is refused, and says so; the old line stays
-    tell.send(News::Noted(String::new(), String::new(), Typed::Threshold, "abc".into())).unwrap();
-    r.woken();
-    assert_eq!(r.notes.auto_mark.below, 1200.0);
+    assert_eq!(r.notes.auto_mark.dirty_div3, 80.0);
     assert!(!r.bl_error.is_empty());
 
-    // taking the tag off by hand holds for the rest of this battle: the next update does not put it back
-    r.click(Hit::Player(false, 4)); // the 1191.86 ally, opened in 阵容: its 黑名单 chip is the built-in tag's
-    r.click(Hit::NoteTag(8));
-    assert!(!r.notes.has_tag(&high, BLACKLIST));
-    assert!(!r.notes.has_hidden(&high, FROM_AUTO), "taking the tag off drops 自动标记's source tag");
-    tell.send(News::Update(r.live_starts(), b2.clone())).unwrap();
+    // unticking 大佬 by hand in the roster's opened player holds for this battle
+    r.click(Hit::Player(true, 5));
+    r.click(Hit::NoteTag(0));
+    assert!(!r.notes.has_tag(&e5, "大佬"));
+    tell.send(News::Update(r.live_starts(), b.clone())).unwrap();
     r.woken();
-    assert!(!r.notes.has_tag(&high, BLACKLIST));
+    assert!(!r.notes.has_tag(&e5, "大佬"), "a hand-removed 自动标记 tag is not put back in this battle");
 
-    // a new battle starts afresh: it is read again under the still-on rule and 1200's line
-    let mut b3 = b2.clone();
-    b3.enemies.players[2].status = "ready".into();
-    b3.enemies.players[2].score = Some(800.0); // the formerly hidden player now has a 评分
-    let next = r.live_starts().wrapping_add(1);
-    r.starts_override = Some(next);
-    tell.send(News::Battle(next, b3, Vec::new())).unwrap();
-    r.woken();
-    assert!(r.notes.has_tag(&hidden, BLACKLIST));
-    assert!(r.notes.has_hidden(&hidden, FROM_AUTO));
-    assert!(r.notes.has_tag(&high, BLACKLIST), "a new battle may mark the one taken off in the last one again");
+    r.click(Hit::BlRule(0));
+    assert!(!r.notes.auto_mark.monkey, "each rule switches off on its own");
+    assert!(r.notes.auto_mark.dirty && r.notes.auto_mark.boss);
 }
 
-/// 从本地对局记录一键标记: re-judges everyone in the records with the current line; adds 黑名单 to those under it
-/// (with FROM_AUTO), removes the tag only from 自动标记's own (not manual, game or no-source tags), and shows the
-/// number changed for two seconds in place of the count.
+/// 从本地对局记录一键标记: re-judges everyone in the records against the rules that are ON, putting a rule's tag on
+/// or taking it off as the stats say, and leaving tags of rules that are off and external hidden source tags alone.
 #[test]
-fn one_click_remarks_local_battle_records_with_the_current_line() {
-    use radar_core::notes::{BLACKLIST, FROM_AUTO, FROM_GAME};
+fn one_click_remarks_local_battle_records_against_the_rules_that_are_on() {
+    use radar_core::notes::{AutoMark, FROM_GAME};
     let (_tell, news) = channel();
     let mut r = Radar::bare(0, Box::new(Flat), news, None, Saved::default());
     let mut b = crate::view::tests::fixture();
-    b.allies.players[1].score = Some(10.0); // self: never touched
-    let me = b.allies.players[1].account_id.clone().unwrap();
-    let add1 = b.allies.players[0].account_id.clone().unwrap(); // 34.82, under 750
-    let manual = b.allies.players[2].account_id.clone().unwrap(); // 42.90, tagged by hand
-    let hidden = b.allies.players[3].account_id.clone().unwrap(); // no 评分
-    let high = b.allies.players[4].account_id.clone().unwrap(); // 1191.86, not under 750
-    let auto_keep = b.allies.players[5].account_id.clone().unwrap(); // 579.55, auto and under: stays, no change
-    let add2 = b.enemies.players[0].account_id.clone().unwrap(); // 694.66, under
-    let manual_over = b.enemies.players[1].account_id.clone().unwrap(); // 1361.91, tagged by hand: stays
-    let hidden2 = b.enemies.players[2].account_id.clone().unwrap();
-    let auto_drop = b.enemies.players[3].account_id.clone().unwrap(); // 757.96: auto and over: removed
-    let game_over = b.enemies.players[4].account_id.clone().unwrap(); // 1440.53: game tag: stays
-    let add3 = b.enemies.players[5].account_id.clone().unwrap(); // 604.21, under
+    let set = |b: &mut crate::battle::Battle, allies: bool, i: usize, xp: f64| {
+        let p = if allies { &mut b.allies.players[i] } else { &mut b.enemies.players[i] };
+        let o = p.overall.as_mut().unwrap();
+        (o.avg_xp, o.battles, o.win_rate, o.div3_battles) = (Some(xp), 100.0, 45.0, Some(0.0));
+    };
+    for i in [0, 2, 4, 5] {
+        set(&mut b, true, i, 1150.0);
+    }
+    for i in [0, 1, 3, 4, 5] {
+        set(&mut b, false, i, 1150.0);
+    }
+    set(&mut b, true, 0, 900.0); // now under 1000: gains 海猴
+    set(&mut b, true, 4, 1400.0); // over 1300: keeps his 大佬
+    set(&mut b, true, 5, 1000.0); // not under 1000: loses his 海猴
+    set(&mut b, false, 0, 999.0); // under 1000: loses 大佬, gains 海猴
+    set(&mut b, false, 5, 1300.1); // over 1300: loses 海猴, gains 大佬
+    let id = |b: &crate::battle::Battle, allies: bool, i: usize| if allies { b.allies.players[i].account_id.clone().unwrap() } else { b.enemies.players[i].account_id.clone().unwrap() };
+    let (a0, a4, a5) = (id(&b, true, 0), id(&b, true, 4), id(&b, true, 5));
+    let (e0, e1, e3, e4, e5) = (id(&b, false, 0), id(&b, false, 1), id(&b, false, 3), id(&b, false, 4), id(&b, false, 5));
 
-    r.notes.make(&manual, "manual", BLACKLIST, 1);
-    r.notes.make(&auto_keep, "auto_keep", BLACKLIST, 2);
-    r.notes.hide(&auto_keep, FROM_AUTO);
-    r.notes.make(&manual_over, "manual_over", BLACKLIST, 3);
-    r.notes.make(&auto_drop, "auto_drop", BLACKLIST, 4);
-    r.notes.hide(&auto_drop, FROM_AUTO);
-    r.notes.make(&game_over, "game_over", BLACKLIST, 5);
-    r.notes.hide(&game_over, FROM_GAME);
-    r.notes.make(&hidden, "hidden", "大佬", 6); // other tag, no 评分
+    r.notes.auto_mark = AutoMark { monkey: true, boss: true, ..Default::default() }; // 脏车 stays off
+    r.notes.make(&a4, "a4", "大佬", 1);
+    r.notes.hide(&a4, FROM_GAME);
+    r.notes.make(&a5, "a5", "海猴", 2);
+    r.notes.make(&e0, "e0", "大佬", 3);
+    r.notes.make(&e1, "e1", "大佬", 4);
+    r.notes.make(&e3, "e3", "脏车", 5);
+    r.notes.make(&e4, "e4", "大佬", 6);
+    r.notes.make(&e5, "e5", "海猴", 7);
 
     let past = Past { id: "20261213_215811".into(), battle: b, result: None, duration: None, account: None }.settled();
     r.history = Some(vec![past]);
-    r.view.size = (1060.0, 1200.0); // tall enough for the card
+    r.view.size = (1060.0, 1200.0);
     r.click(Hit::Tab(Tab::Notebook));
     r.settle();
-    assert!(!r.notes.auto_mark.enabled, "the one-click uses the line even when automatic marking is off");
     assert!(r.at(Hit::BlLocal).is_some(), "one-click button");
     r.press(Hit::BlLocal);
 
-    for id in [&add1, &add2, &add3] {
-        assert!(r.notes.has_tag(id, BLACKLIST) && r.notes.has_hidden(id, FROM_AUTO), "newly marked {id}");
-    }
-    assert!(!r.notes.has_tag(&auto_drop, BLACKLIST) && !r.notes.has_hidden(&auto_drop, FROM_AUTO), "auto, over the line: removed");
-    assert!(r.notes.has_tag(&auto_keep, BLACKLIST) && r.notes.has_hidden(&auto_keep, FROM_AUTO), "auto, still under: no change");
-    assert!(r.notes.has_tag(&manual, BLACKLIST) && !r.notes.has_hidden(&manual, FROM_AUTO), "manual stays untouched");
-    assert!(r.notes.has_tag(&manual_over, BLACKLIST) && !r.notes.has_hidden(&manual_over, FROM_AUTO));
-    assert!(r.notes.has_tag(&game_over, BLACKLIST) && r.notes.has_hidden(&game_over, FROM_GAME) && !r.notes.has_hidden(&game_over, FROM_AUTO), "game import stays untouched");
-    assert!(r.notes.has_tag(&hidden, "大佬") && !r.notes.has_tag(&hidden, BLACKLIST), "no 评分: left alone");
-    assert!(!r.notes.has_tag(&hidden2, BLACKLIST) && !r.notes.has_tag(&me, BLACKLIST) && !r.notes.has_tag(&high, BLACKLIST));
-    let expected = "已从历史对局中重新标记了4人"; // 3 adds + 1 removal
+    assert!(r.notes.has_tag(&a0, "海猴"), "under 1000: 海猴 added");
+    assert!(r.notes.has_tag(&a4, "大佬") && r.notes.has_hidden(&a4, FROM_GAME), "a manual tag that matches stays; the external hidden tag stays too");
+    assert!(r.notes.get(&a5).is_none(), "1000 is not under 1000: the 海猴 tag comes off");
+    assert!(r.notes.has_tag(&e0, "海猴") && !r.notes.has_tag(&e0, "大佬"), "a matching 海猴 goes on, the wrong 大佬 comes off");
+    assert!(r.notes.get(&e1).is_none(), "大佬 off a player not over 1300");
+    assert!(r.notes.has_tag(&e3, "脏车"), "the 脏车 rule is off: its tag is not re-judged");
+    assert!(r.notes.get(&e4).is_none(), "1300 exactly is not over 1300: 大佬 comes off");
+    assert!(r.notes.has_tag(&e5, "大佬") && !r.notes.has_tag(&e5, "海猴"));
+    assert!(r.notes.people.values().all(|n| n.hidden_tags.iter().all(|h| h == FROM_GAME)), "no 自动标记 hidden source tag exists");
+    let expected = "已从历史对局中重新标记了6人"; // one per changed person: a0, a5, e0, e1, e4, e5
     assert_eq!(r.bl_flash.as_ref().map(|(s, _)| s.as_str()), Some(expected));
-    assert_eq!(r.lists().bl_flash, Some(expected));
-    let until = r.bl_flash.as_ref().unwrap().1;
-    assert!(r.next_wake().is_some_and(|s| s <= 2.0 && s > 0.0), "the window is asked to wake at the end of the two seconds");
-    // after two seconds the count is back and the message is gone
-    r.tick(until + 0.01, r.view.size, r.view.scale);
-    assert!(r.bl_flash.is_none() && r.lists().bl_flash.is_none());
-    r.frame();
-    // a second click changes nobody: says so for two seconds as well
-    r.click(Hit::BlLocal);
-    assert_eq!(r.bl_flash.as_ref().map(|(s, _)| s.as_str()), Some("没有新增的标记！"));
-    assert_eq!(r.bl_flash.as_ref().map(|(s, _)| s.as_str()), r.lists().bl_flash);
     let until = r.bl_flash.as_ref().unwrap().1;
     r.tick(until + 0.01, r.view.size, r.view.scale);
     assert!(r.bl_flash.is_none());
 
-    // the current line is used: 800 brings in the 757.96 auto tag that was removed
-    r.note("", "", |n, _| n.auto_mark.below = 800.0);
+    // a second click changes nobody: says so beside the count for two seconds as well
     r.click(Hit::BlLocal);
-    assert!(r.notes.has_tag(&auto_drop, BLACKLIST) && r.notes.has_hidden(&auto_drop, FROM_AUTO), "under the new line it is marked again");
-    assert_eq!(r.bl_flash.as_ref().map(|(s, _)| s.as_str()), Some("已从历史对局中重新标记了1人"));
-    assert!(!r.notes.auto_mark.enabled, "the one-click did not switch automatic marking on");
+    assert_eq!(r.bl_flash.as_ref().map(|(s, _)| s.as_str()), Some("没有新增的标记！"));
+    let until = r.bl_flash.as_ref().unwrap().1;
+    r.tick(until + 0.01, r.view.size, r.view.scale);
+    assert!(r.bl_flash.is_none());
+
+    // turning the rules all off means the one-click re-judges nothing: even a matching new tag is not added
+    r.note("", "", |n, _| { n.auto_mark.monkey = false; n.auto_mark.boss = false; });
+    r.notes.toggle(&e1, "e1", "大佬", 99); // irrelevant leftover; remains because its rule is off
+    r.click(Hit::BlLocal);
+    assert_eq!(r.bl_flash.as_ref().map(|(s, _)| s.as_str()), Some("没有新增的标记！"));
+    assert!(r.notes.has_tag(&e1, "大佬"), "with the rule off its tag is left alone");
 }

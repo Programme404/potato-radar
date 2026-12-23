@@ -804,10 +804,10 @@ pub enum Hit {
     BookFold(usize),
     BookDropTag(usize),
     BookDropPerson,
-    /// 自动标记「黑名单」 on 小本本: the switch; edit the rating line; fold the card; run the one-click re-mark over
-    /// the local battle records.
-    BlEnabled,
-    BlThreshold,
+    /// 自动标记 on 小本本: a rule's switch (0 海猴, 1 脏车, 2 大佬); edit a rule's threshold; fold the card; run the
+    /// one-click re-mark over the local battle records.
+    BlRule(usize),
+    BlThreshold(usize),
     BlFold,
     BlLocal,
     Contacts,

@@ -51,7 +51,7 @@ pub struct Lists<'a> {
     pub book_open: &'a [Option<String>],
     pub book: Option<&'a (BookSec, u64)>,
     pub drop_tag: Option<&'a str>,
-    /// 自动标记「黑名单」: whether its card is unfolded, why the last level typed was not taken, and the result of the
+    /// 自动标记: whether its card is unfolded, why the last threshold typed was not taken, and the result of the
     /// last one-click re-mark of the local records while it is on show (for two seconds, then back to the count).
     pub bl_open: bool,
     pub bl_error: &'a str,

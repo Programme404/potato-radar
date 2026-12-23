@@ -5106,36 +5106,36 @@ fn new_win_model_toggle_switches_win_rate_only_and_keeps_d19_damage_estimate() {
 }
 
 #[test]
-fn the_auto_mark_card_uses_the_blacklist_tag_group() {
-    use radar_core::notes::{AutoMark, BLACKLIST, FROM_GAME};
+fn the_auto_mark_card_has_three_switches_and_editable_thresholds() {
+    use radar_core::notes::{AutoMark, BLACKLIST};
     let mut notes = radar_core::notes::Notes::default();
     let v = View { tab: Tab::Notebook, size: (1060.0, 1800.0), ..view() };
     {
         let d = Lists { notes: Some(&notes), bl_open: true, ..Lists::default() };
         let p = super::page(&Model::default(), &d, &v, &Flat);
         let t = texts(&p);
-        assert!(t.contains(&"自动标记「黑名单」") && t.contains(&"已关闭"), "{t:?}");
+        assert!(t.contains(&"自动标记") && t.contains(&"已关闭"), "{t:?}");
+        assert!(t.contains(&"1,000") && t.contains(&"80") && t.contains(&"1,300"), "defaults on show: {t:?}");
         let hits: Vec<Hit> = p.hits.iter().map(|(_, h)| *h).collect();
-        for h in [Hit::BlEnabled, Hit::BlThreshold, Hit::BlLocal] {
-            assert!(hits.contains(&h), "missing {h:?}");
+        for i in 0..3 {
+            assert!(hits.contains(&Hit::BlRule(i)), "switch of rule {i}");
+            assert!(hits.contains(&Hit::BlThreshold(i)), "line of rule {i}");
         }
+        assert!(hits.contains(&Hit::BlLocal));
     }
-    notes.auto_mark = AutoMark { enabled: true, below: 750.0 };
-    notes.make("11", "Wang", BLACKLIST, 10);
-    notes.hide("11", FROM_GAME);
-    notes.make("12", "Li", BLACKLIST, 20);
+    notes.auto_mark = AutoMark { monkey: true, boss: true, ..Default::default() };
+    notes.make("11", "Wang", "海猴", 10);
+    notes.make("12", "Li", "大佬", 20);
+    notes.make("13", "Black", BLACKLIST, 30);
     let d = Lists { notes: Some(&notes), bl_open: true, ..Lists::default() };
     let p = super::page(&Model::default(), &d, &v, &Flat);
     let t = texts(&p);
-    assert!(t.contains(&"已开启") && t.contains(&"自动标记标准：评分低于") && t.contains(&"750"), "{t:?}");
-    assert!(t.contains(&"· 已标记 2 人"), "{t:?}");
-    assert!(t.contains(&"黑名单") && t.contains(&"· 2 人"), "the ordinary 黑名单 tag group lists both: {t:?}");
-    assert!(!t.iter().any(|s| s.contains("已拉黑") || s.contains(FROM_GAME)), "no old badge or hidden tag as text: {t:?}");
-    assert!(!t.contains(&"自定义黑名单"), "there is no separate custom-blacklist group any more: {t:?}");
-    // folded: the header and switch stay, the line and picker button do not
+    assert!(t.contains(&"已开启") && t.contains(&"· 已标记 2 人"), "{t:?}");
+    assert!(t.contains(&"海猴") && t.contains(&"大佬"), "the tag names on the card: {t:?}");
+    // folded: the header remains, the rules do not
     let p = super::page(&Model::default(), &Lists { notes: Some(&notes), bl_open: false, ..Lists::default() }, &v, &Flat);
-    assert!(texts(&p).contains(&"自动标记「黑名单」") && p.hits.iter().any(|(_, h)| *h == Hit::BlEnabled));
-    assert!(!p.hits.iter().any(|(_, h)| *h == Hit::BlThreshold));
+    assert!(texts(&p).contains(&"自动标记") && p.hits.iter().any(|(_, h)| *h == Hit::BlFold));
+    assert!(!p.hits.iter().any(|(_, h)| matches!(h, Hit::BlRule(_) | Hit::BlThreshold(_))));
 }
 
 #[test]
@@ -5175,11 +5175,11 @@ fn the_auto_mark_card_shows_the_one_click_result_beside_the_count() {
 
 #[test]
 fn the_auto_mark_card_speaks_every_language_at_the_narrowest_width() {
-    use radar_core::notes::{AutoMark, BLACKLIST};
+    use radar_core::notes::AutoMark;
     let mut notes = radar_core::notes::Notes::default();
-    notes.auto_mark = AutoMark { enabled: true, below: 750.0 };
-    notes.make("11", "Wang", BLACKLIST, 10);
-    notes.make("12", "Li", BLACKLIST, 20);
+    notes.auto_mark = AutoMark { monkey: true, dirty: true, boss: true, ..Default::default() };
+    notes.make("11", "Wang", "海猴", 10);
+    notes.make("12", "Li", "大佬", 20);
     let mut b = fixture();
     b.map = "99_Not_Yet".into();
     let past = Past { id: "20261213_215811".into(), battle: b, result: None, duration: None, account: None }.settled();

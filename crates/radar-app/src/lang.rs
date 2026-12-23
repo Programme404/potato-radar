@@ -407,21 +407,25 @@ const EXTRA: &[(&str, [&str; 3])] = &[
     ("读取本地对局记录中…", ["Reading local battles…", "ローカル対戦記録を読み込み中…", "讀取本地對局記錄中…"]),
     ("本机 {} 局", ["{} local battles", "ローカル {} 戦", "本機 {} 局"]),
     ("修改", ["Edit", "変更", "修改"]),
-    ("自动标记「黑名单」", ["Auto-tag \"Blacklist\"", "「ブラックリスト」自動タグ", "自動標記「黑名單」"]),
+    ("自动标记", ["Auto-tag", "自動マーク", "自動標記"]),
     ("已标记 {} 人", ["{} marked", "{} 人をマーク済み", "已標記 {} 人"]),
-    ("自动标记标准：评分低于", ["Auto-mark line: rating below", "自動マーク基準：評価が次より低い", "自動標記標準：評分低於"]),
     (
-        "读取对局时，评分低于标准的玩家会自动贴上「黑名单」标签；和手动添加、游戏导入的黑名单是同一组。",
+        "读取对局时，按下面的标准自动贴标签，每项可单独开关；「从本地对局记录一键标记」会按已开启的标准重判历史对局里的所有玩家。",
         [
-            "When a battle is read, players rated below the line get the Blacklist tag automatically; it is the same group as manual adds and the game import.",
-            "対戦を読み込んだとき、評価が基準未満のプレイヤーに「ブラックリスト」タグを自動で付けます。手動追加やゲームからの取り込みと同じグループです。",
-            "讀取對局時，評分低於標準的玩家會自動貼上「黑名單」標籤；和手動新增、遊戲匯入的黑名單是同一組。",
+            "When a battle is read, the rules below put their tags on automatically; each can be switched on or off. Re-mark local battle records re-judges everyone in the local records with the rules that are on.",
+            "対戦を読み込むと、下の基準で自動的にタグを付けます（各項目を個別にオン・オフ可能）。「ローカル対戦記録を一括で再マーク」は有効な基準で記録内の全プレイヤーを判定し直します。",
+            "讀取對局時，按下面的標準自動貼標籤，每項可單獨開關；「從本地對局記錄一鍵標記」會按已開啟的標準重判歷史對局裡的所有玩家。",
         ],
     ),
+    ("平均基础经验低于", ["Average base XP below", "平均基礎経験値が次より低い", "平均基礎經驗低於"]),
+    ("平均基础经验高于", ["Average base XP above", "平均基礎経験値が次より高い", "平均基礎經驗高於"]),
+    ("三排率高于", ["Three-division rate above", "3人小隊率が次より高い", "三排率高於"]),
+    ("且胜率高于 50%", ["and win rate above 50%", "かつ勝率 50% 超", "且勝率高於 50%"]),
     ("从本地对局记录一键标记", ["Re-mark local battle records", "ローカル対戦記録を一括で再マーク", "從本地對局記錄一鍵標記"]),
     ("已从历史对局中重新标记了{}人", ["Re-marked {} players from local battle records", "ローカル対戦記録から {} 人を再マークしました", "已從歷史對局中重新標記了{}人"]),
     ("没有新增的标记！", ["No new marks!", "新しくマークしたプレイヤーはいません！", "沒有新增的標記！"]),
     ("请输入 0–9999 的数字", ["Enter a number from 0 to 9999", "0〜9999 の数字を入力してください", "請輸入 0–9999 的數字"]),
+    ("请输入 0–100 的百分比", ["Enter a percentage from 0 to 100", "0〜100 のパーセントを入力してください", "請輸入 0–100 的百分比"]),
 ];
 
 static TABLE: LazyLock<Table> = LazyLock::new(|| {
