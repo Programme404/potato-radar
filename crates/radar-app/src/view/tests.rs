@@ -5139,7 +5139,7 @@ fn the_auto_mark_card_uses_the_blacklist_tag_group() {
 }
 
 #[test]
-fn the_auto_mark_card_shows_the_one_click_result_in_place_of_the_count() {
+fn the_auto_mark_card_shows_the_one_click_result_beside_the_count() {
     use radar_core::notes::BLACKLIST;
     let mut notes = radar_core::notes::Notes::default();
     notes.make("11", "Wang", BLACKLIST, 10);
@@ -5158,13 +5158,19 @@ fn the_auto_mark_card_shows_the_one_click_result_in_place_of_the_count() {
     let flash = Lists { bl_flash: Some(said.as_str()), ..d };
     let p = super::page(&Model::default(), &flash, &v, &Flat);
     let t = texts(&p);
-    assert!(t.contains(&"已从历史对局中重新标记了3人") && !t.contains(&"本机 1 局"), "result takes the count's place: {t:?}");
+    assert!(t.contains(&"已从历史对局中重新标记了3人") && t.contains(&"本机 1 局"), "the result sits beside the count, which stays on show: {t:?}");
+    let button = p.hits.iter().find(|(_, h)| *h == Hit::BlLocal).expect("one-click button").0;
+    let result_x = p.scene.items.iter().find_map(|i| match &i.kind {
+        Kind::Text { text, x, .. } if text == "已从历史对局中重新标记了3人" => Some(*x),
+        _ => None,
+    });
+    assert!(result_x.is_some_and(|x| x >= button.right()), "the result is to the right of the button: {result_x:?} {button:?}");
 
     let said = "没有新增的标记！".to_string();
     let flash = Lists { bl_flash: Some(said.as_str()), ..d };
     let p = super::page(&Model::default(), &flash, &v, &Flat);
     let t = texts(&p);
-    assert!(t.contains(&"没有新增的标记！") && !t.contains(&"本机 1 局"), "{t:?}");
+    assert!(t.contains(&"没有新增的标记！") && t.contains(&"本机 1 局"), "{t:?}");
 }
 
 #[test]

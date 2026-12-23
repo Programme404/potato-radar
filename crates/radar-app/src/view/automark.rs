@@ -89,8 +89,8 @@ pub(super) fn card(pen: &mut Pen, notes: &Notes, d: &Lists, v: &View, left: f32,
     }
     y += 4.0;
 
-    // ── one click re-judges every player in the local battle records with the line above; beside the button the
-    //    count of local battles, or for two seconds the result of that click
+    // ── one click re-judges every player in the local battle records with the line above; the count of local
+    //    battles stays at the right, and for two seconds the result of the click sits between it and the button
     let local_label = crate::lang::t("从本地对局记录一键标记").into_owned();
     let local_ink = (13.0, 600, WHITE);
     let local_w = pen.wide(&local_label, local_ink) + 28.0;
@@ -99,15 +99,19 @@ pub(super) fn card(pen: &mut Pen, notes: &Notes, d: &Lists, v: &View, left: f32,
     pen.fill(local.x, local.y, local.w, local.h, 6.0, local_ground);
     pen.put(&local_label, local.x + local.w / 2.0, local.y + base(30.0, 13.0), Align::Center, local_ink);
     pen.hit(local, Hit::BlLocal);
-    let said = match (d.bl_flash, d.history) {
-        (Some(flash), _) => Some((flash.to_string(), (13.0, 600, NOTE))),
-        (None, None) => Some((crate::lang::t("读取本地对局记录中…").into_owned(), (13.0, 400, MUTE))),
-        (None, Some(h)) => Some((crate::lang::fmt("本机 {} 局", &[&h.len().to_string()]), (13.0, 400, MUTE))),
+    let baseline = y + base(30.0, 13.0);
+    let (count, count_ink) = match d.history {
+        None => (crate::lang::t("读取本地对局记录中…").into_owned(), (13.0, 400, MUTE)),
+        Some(h) => (crate::lang::fmt("本机 {} 局", &[&h.len().to_string()]), (13.0, 400, MUTE)),
     };
-    if let Some((said, ink)) = said {
-        let room = (xr - local.right() - 12.0).max(0.0);
-        if room > 20.0 {
-            pen.cut(&said, xr, y + base(30.0, 13.0), room, Align::Right, ink);
+    let count_room = (xr - local.right() - 12.0).max(0.0);
+    let count_w = pen.wide(&count, count_ink).min(count_room);
+    pen.cut(&count, xr, baseline, count_w, Align::Right, count_ink);
+    if let Some(flash) = d.bl_flash {
+        let from = local.right() + 12.0;
+        let room = (xr - count_w - 12.0 - from).max(0.0);
+        if room > 12.0 {
+            pen.cut(flash, from, baseline, room, Align::Left, (13.0, 600, NOTE));
         }
     }
     y += 30.0 + 12.0;
