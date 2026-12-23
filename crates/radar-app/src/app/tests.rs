@@ -3462,15 +3462,40 @@ fn auto_mark_marks_the_three_rules_each_with_its_own_switch() {
     set(&mut b, true, 2, 1200.0, 100.0, 60.0, 85.0); // 脏车 only
     set(&mut b, true, 4, 1400.0, 200.0, 45.0, 0.0); // 大佬 only
     set(&mut b, true, 5, 1000.0, 100.0, 50.0, 80.0); // every boundary exactly: no mark
-    set(&mut b, false, 0, 999.0, 100.0, 50.0, 0.0); // 海猴 (just under)
+    set(&mut b, false, 0, 999.0, 100.0, 60.0, 85.0); // 海猴 and dirty stats, but not in a division
     set(&mut b, false, 1, 1200.0, 100.0, 50.0, 90.0); // win rate exactly 50: not 脏车
     set(&mut b, false, 3, 1200.0, 100.0, 50.1, 81.0); // 脏车
-    set(&mut b, false, 4, 1300.0, 100.0, 55.0, 0.0); // 大佬 line exact: not marked
+    set(&mut b, false, 4, 1300.0, 100.0, 60.0, 85.0); // 大佬 line exact; dirty stats but a cruiser: not 脏车
     set(&mut b, false, 5, 1300.1, 100.0, 55.0, 0.0); // 大佬
+    // the ship this battle: a carrier, a hybrid from the confirmed list, another carrier out of a division, and a
+    // plain cruiser that meets the dirty stats and is in a division — only the first two may be 脏车
+    b.allies.players[2].ship.kind = "AirCarrier".into();
+    b.enemies.players[3].ship.id = "3750705136".into(); // Kearsarge / 奇尔沙治
+    b.enemies.players[0].ship.kind = "AirCarrier".into();
+    b.enemies.players[4].ship.kind = "Cruiser".into();
+    b.enemies.players[4].ship.id = "9999999999".into();
     let id = |b: &crate::battle::Battle, allies: bool, i: usize| if allies { b.allies.players[i].account_id.clone().unwrap() } else { b.enemies.players[i].account_id.clone().unwrap() };
     let (a0, a2, a4, a5, me) = (id(&b, true, 0), id(&b, true, 2), id(&b, true, 4), id(&b, true, 5), id(&b, true, 1));
     let (e0, e1, e3, e4, e5) = (id(&b, false, 0), id(&b, false, 1), id(&b, false, 3), id(&b, false, 4), id(&b, false, 5));
     let hidden = id(&b, true, 3);
+    let account = |s: &str| s.parse::<i64>().unwrap();
+    let division = |ally: bool, members: [&str; 3]| radar_core::live::divisions::Division {
+        ally,
+        accounts: members.map(account).to_vec(),
+        points: 0.0,
+        record: None,
+        kind: radar_core::live::divisions::Kind::Plain,
+        core: None,
+    };
+    let frame = crate::battle::Frame {
+        clock: 1.0,
+        live: crate::battle::Live {
+            sec: Some(1.0),
+            p: Some(0.5),
+            divisions: vec![division(true, [&a2, &a0, &a4]), division(false, [&e3, &e4, &e5])],
+            ..Default::default()
+        },
+    };
 
     assert!(!r.notes.auto_mark.any_enabled());
     tell.send(News::Battle(r.live_starts(), b.clone(), Vec::new())).unwrap();
@@ -3483,8 +3508,13 @@ fn auto_mark_marks_the_three_rules_each_with_its_own_switch() {
     assert_eq!(r.notes.people.len(), 2, "{:?}", r.notes.people.keys().collect::<Vec<_>>());
     assert!(!r.notes.has_tag(&me, "海猴") && !r.notes.has_tag(&hidden, "海猴"));
 
-    r.click(Hit::BlRule(1)); // 脏车
+    r.click(Hit::BlRule(1)); // 脏车: no roster divisions yet, so nothing is marked
+    assert!(!r.notes.has_tag(&a2, "脏车"), "the divisions are not known before the first frame");
+    tell.send(News::Frame(r.live_starts(), frame)).unwrap();
+    r.woken();
     assert!(r.notes.has_tag(&a2, "脏车") && r.notes.has_tag(&e3, "脏车"));
+    assert!(!r.notes.has_tag(&e0, "脏车"), "dirty stats and a carrier, but not in a three-player division");
+    assert!(!r.notes.has_tag(&e4, "脏车"), "dirty stats and in a division, but a cruiser not on the hybrid list");
     assert!(!r.notes.has_tag(&e1, "脏车"), "win rate exactly 50 is not above 50");
     assert!(!r.notes.has_tag(&a5, "脏车"), "80% exactly is not above 80");
     r.click(Hit::BlRule(2)); // 大佬
@@ -3567,6 +3597,7 @@ fn one_click_remarks_local_battle_records_against_the_rules_that_are_on() {
     r.view.size = (1060.0, 1200.0);
     r.click(Hit::Tab(Tab::Notebook));
     r.settle();
+    r.hist_div3 = Some(Default::default()); // answered by /history/div3 in the app; 脏车 is off here
     assert!(r.at(Hit::BlLocal).is_some(), "one-click button");
     r.press(Hit::BlLocal);
 
@@ -3598,4 +3629,66 @@ fn one_click_remarks_local_battle_records_against_the_rules_that_are_on() {
     r.click(Hit::BlLocal);
     assert_eq!(r.bl_flash.as_ref().map(|(s, _)| s.as_str()), Some("没有新增的标记！"));
     assert!(r.notes.has_tag(&e1, "大佬"), "with the rule off its tag is left alone");
+}
+
+/// 一键重判「脏车」: besides the account's stats, that battle must show him in a three-player division and the ship
+/// he sailed there must be a carrier, submarine or one of the spotting hybrids. The divisions arrive separately.
+#[test]
+fn one_click_dirty_car_needs_the_history_battles_division_and_a_spotting_ship() {
+    use radar_core::notes::AutoMark;
+    use std::collections::BTreeMap;
+    let (tell, news) = channel();
+    let mut r = Radar::bare(0, Box::new(Flat), news, None, Saved::default());
+    let mut b = crate::view::tests::fixture();
+    let set = |b: &mut crate::battle::Battle, allies: bool, i: usize| {
+        let p = if allies { &mut b.allies.players[i] } else { &mut b.enemies.players[i] };
+        let o = p.overall.as_mut().unwrap();
+        (o.avg_xp, o.battles, o.win_rate, o.div3_battles) = (Some(1200.0), 100.0, 60.0, Some(85.0));
+    };
+    set(&mut b, true, 2); // carrier in a three-player division
+    set(&mut b, false, 3); // Kearsarge in a three-player division
+    set(&mut b, false, 4); // in a division, stats match, but a plain cruiser
+    set(&mut b, false, 0); // a submarine out of a division
+    set(&mut b, false, 5); // in a division, stats match, but a plain battleship
+    b.allies.players[2].ship.kind = "AirCarrier".into();
+    b.enemies.players[3].ship.kind = "Battleship".into();
+    b.enemies.players[3].ship.id = "3750705136".into(); // Kearsarge / 奇尔沙治
+    b.enemies.players[4].ship.kind = "Cruiser".into();
+    b.enemies.players[4].ship.id = "9999999999".into();
+    b.enemies.players[0].ship.kind = "Submarine".into();
+    b.enemies.players[5].ship.kind = "Battleship".into();
+    b.enemies.players[5].ship.id = "9999999999".into();
+    let id = |b: &crate::battle::Battle, allies: bool, i: usize| if allies { b.allies.players[i].account_id.clone().unwrap() } else { b.enemies.players[i].account_id.clone().unwrap() };
+    let (a2, e3, e4, e0, e5) = (id(&b, true, 2), id(&b, false, 3), id(&b, false, 4), id(&b, false, 0), id(&b, false, 5));
+    let past_id = "20261213_215811";
+    let past = Past { id: past_id.into(), battle: b, result: None, duration: None, account: None }.settled();
+    r.history = Some(vec![past]);
+    r.notes.auto_mark = AutoMark { dirty: true, ..Default::default() };
+    r.notes.make(&e4, "e4", "脏车", 1); // stale tags for the two that fail a battle condition
+    r.notes.make(&e0, "e0", "脏车", 2);
+
+    // no division answer yet: the click waits for it instead of judging with no divisions
+    r.click(Hit::BlLocal);
+    assert!(r.hist_remark_waiting && r.bl_flash.is_none());
+    assert!(r.notes.has_tag(&e4, "脏车") && r.notes.has_tag(&e0, "脏车"), "nothing is judged before the divisions are in");
+
+    let mut div3 = BTreeMap::new();
+    div3.insert(past_id.to_string(), vec![a2.parse::<i64>().unwrap(), e3.parse::<i64>().unwrap(), e4.parse::<i64>().unwrap(), e5.parse::<i64>().unwrap()]);
+    tell.send(News::HistoryDiv3(div3)).unwrap();
+    r.woken();
+    assert!(r.notes.has_tag(&a2, "脏车"), "a carrier in a three-player division");
+    assert!(r.notes.has_tag(&e3, "脏车"), "a Kearsarge in a three-player division");
+    assert!(!r.notes.has_tag(&e4, "脏车"), "the wrong ship loses a stale tag even though the stats match");
+    assert!(!r.notes.has_tag(&e0, "脏车"), "not in a three-player division in that battle: loses a stale tag");
+    assert!(!r.notes.has_tag(&e5, "脏车"), "in a division with the right stats, but a plain battleship");
+    assert_eq!(r.notes.people.len(), 2);
+    assert_eq!(r.bl_flash.as_ref().map(|(s, _)| s.as_str()), Some("已从历史对局中重新标记了4人"));
+
+    // a later division answer that takes a2 out of the three-player divisions takes his 脏车 off again
+    let mut div3 = BTreeMap::new();
+    div3.insert(past_id.to_string(), vec![e3.parse::<i64>().unwrap()]);
+    r.hist_div3 = Some(div3);
+    r.click(Hit::BlLocal);
+    assert!(!r.notes.has_tag(&a2, "脏车") && r.notes.has_tag(&e3, "脏车"));
+    assert_eq!(r.bl_flash.as_ref().map(|(s, _)| s.as_str()), Some("已从历史对局中重新标记了1人"));
 }

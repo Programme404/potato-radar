@@ -30,6 +30,29 @@ pub const DIRTY_DIV3: f64 = 80.0;
 pub const DIRTY_WIN: f64 = 50.0;
 pub const BOSS_XP: f64 = 1300.0;
 
+/// Hybrid ships that can spot with a player-controlled aircraft squadron (`ships.json` 15.11.0 ids). Carriers and
+/// submarines are recognized by their ship kind instead.
+pub const DIRTY_HYBRIDS: [&str; 18] = [
+    "3743364816", // Ise 伊势
+    "3750705136", // Kearsarge 奇尔沙治
+    "3666819056", // Kearsarge B 奇尔沙治B
+    "3362732016", // AL Kearsarge AL奇尔沙治
+    "4076812272", // Nebraska 内布拉斯加
+    "4075763696", // Delaware 特拉华
+    "4074715120", // Louisiana 路易斯安那
+    "3341760496", // Bird Cry 鸟啸
+    "3539941072", // Aki 安艺
+    "3330225872", // Aki Golden 金色安艺
+    "4276008656", // Tone 利根
+    "3540956880", // Chikuma II 筑摩II
+    "3530471120", // Chikuma II Golden 金色筑摩II
+    "3320755920", // Chikuma Shō-Gō 筑摩·捷号
+    "3550394160", // Hildebrand 希尔德布兰德
+    "3445536208", // Komissar 科米萨尔
+    "3529422672", // Amiral Lartigue 拉蒂格上将
+    "3750639600", // Halford 哈尔福德
+];
+
 /// What 自动标记 looks at in one player's account stats.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct AutoStats {
@@ -37,10 +60,15 @@ pub struct AutoStats {
     pub battles: Option<f64>,
     pub win_rate: Option<f64>,
     pub div3_battles: Option<f64>,
+    /// This battle: whether he is in a three-player division. None until that is known.
+    pub in_three: Option<bool>,
+    /// This battle: whether his ship is an aircraft carrier, a submarine, or one of `DIRTY_HYBRIDS`.
+    pub dirty_ship: bool,
 }
 
-/// 自动标记: reading a battle tags 海猴 (avg XP under its line), 脏车 (three-division share above its line and
-/// win rate above `DIRTY_WIN`) and 大佬 (avg XP above its line), each rule switched on its own.
+/// 自动标记: reading a battle tags 海猴 (avg XP under its line), 脏车 (three-division share above its line, win rate
+/// above `DIRTY_WIN`, in a three-player division this battle and sailing a carrier, submarine or spotting hybrid) and
+/// 大佬 (avg XP above its line), each rule switched on its own.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 #[serde(default)]
 pub struct AutoMark {
@@ -66,7 +94,7 @@ impl AutoMark {
         if self.monkey && s.avg_xp.is_some_and(|xp| xp.is_finite() && xp < self.monkey_below) {
             tags.push(AUTO_TAGS[0]);
         }
-        if self.dirty {
+        if self.dirty && s.in_three == Some(true) && s.dirty_ship {
             if let (Some(battles), Some(win_rate), Some(div3)) = (s.battles, s.win_rate, s.div3_battles) {
                 if battles > 0.0 && div3.is_finite() && div3 / battles * 100.0 > self.dirty_div3 && win_rate > DIRTY_WIN {
                     tags.push(AUTO_TAGS[1]);
@@ -748,12 +776,17 @@ mod tests {
         assert!(boss.tags(xp(1300.0)).is_empty());
 
         let dirty = AutoMark { dirty: true, ..AutoMark::default() };
-        let stats = |b: f64, d: f64, w: f64| AutoStats { battles: Some(b), div3_battles: Some(d), win_rate: Some(w), ..AutoStats::default() };
+        let stats = |b: f64, d: f64, w: f64| AutoStats { battles: Some(b), div3_battles: Some(d), win_rate: Some(w), in_three: Some(true), dirty_ship: true, ..AutoStats::default() };
         assert_eq!(dirty.tags(stats(100.0, 81.0, 50.1)), ["脏车"]);
         assert!(dirty.tags(stats(100.0, 80.0, 51.0)).is_empty(), "strictly over 80%");
         assert!(dirty.tags(stats(100.0, 90.0, 50.0)).is_empty(), "strictly over 50%");
         assert!(dirty.tags(stats(0.0, 0.0, 60.0)).is_empty());
         assert!(dirty.tags(AutoStats { battles: Some(100.0), win_rate: Some(60.0), ..AutoStats::default() }).is_empty(), "no three-division data");
+        assert!(dirty.tags(AutoStats { in_three: None, ..stats(100.0, 81.0, 50.1) }).is_empty(), "this battle's division is not known yet");
+        assert!(dirty.tags(AutoStats { in_three: Some(false), ..stats(100.0, 81.0, 50.1) }).is_empty(), "not in a three-player division this battle");
+        assert!(dirty.tags(AutoStats { dirty_ship: false, ..stats(100.0, 81.0, 50.1) }).is_empty(), "not a carrier, submarine or spotting hybrid this battle");
+        assert_eq!(DIRTY_HYBRIDS.len(), 18);
+        assert!(DIRTY_HYBRIDS.contains(&"3750705136") && DIRTY_HYBRIDS.contains(&"3539941072") && DIRTY_HYBRIDS.contains(&"3750639600"));
 
         let mut mark = AutoMark { monkey: true, boss: true, dirty: true, ..AutoMark::default() };
         assert_eq!(mark.tags(AutoStats { avg_xp: Some(1400.0), ..AutoStats::default() }), ["大佬"]);

@@ -50,13 +50,13 @@ pub(super) fn card(pen: &mut Pen, notes: &Notes, d: &Lists, v: &View, left: f32,
     }
     y += 8.0;
 
-    // ── the three rules, one after the other: a switch, the tag, then its line with the number to edit
+    // ── the three rules, one to a line: switch, tag, its standard and the editable number
     for (rule, &tag) in AUTO_TAGS.iter().enumerate() {
         let on = auto.enabled(rule);
         let toggle_text = if on { crate::lang::t("已开启").into_owned() } else { crate::lang::t("已关闭").into_owned() };
         let tink = (12.0, 600, if on { WHITE } else { MUTE });
         let tw = pen.wide(&toggle_text, tink) + 20.0;
-        let toggle = Rect::new(x0, y, tw, 24.0);
+        let toggle = Rect::new(x0, y + 3.0, tw, 24.0);
         let hov = v.hover == Some(Hit::BlRule(rule));
         let ground = if on {
             if hov { EVEN } else { NOTE }
@@ -70,10 +70,11 @@ pub(super) fn card(pen: &mut Pen, notes: &Notes, d: &Lists, v: &View, left: f32,
         pen.hit(toggle, Hit::BlRule(rule));
 
         let name = tag_text(tag);
-        pen.put(&name, x0 + tw + 10.0, y + base(24.0, 14.0), Align::Left, (14.0, 600, INK));
+        let name_ink = (14.0, 600, INK);
+        pen.put(&name, x0 + tw + 10.0, y + base(30.0, 14.0), Align::Left, name_ink);
 
-        let lx = x0 + 18.0;
-        let base_y = y + 30.0 + base(26.0, 13.0);
+        let lx = x0 + tw + 10.0 + pen.wide(&name, name_ink) + 10.0;
+        let base_y = y + base(30.0, 13.0);
         let lead_key = match rule {
             0 => "平均基础经验低于",
             1 => "三排率高于",
@@ -86,25 +87,24 @@ pub(super) fn card(pen: &mut Pen, notes: &Notes, d: &Lists, v: &View, left: f32,
         let value = number(auto.threshold(rule));
         let vink = (14.0, 700, WHITE);
         let cw = pen.wide(&value, vink) + 18.0;
-        let chip = Rect::new(lx + lead_w + 6.0, y + 31.0, cw, 24.0);
+        let chip = Rect::new(lx + lead_w + 6.0, y + 3.0, cw, 24.0);
         let hov = v.hover == Some(Hit::BlThreshold(rule));
         pen.fill(chip.x, chip.y, chip.w, chip.h, 4.0, if hov { EVEN } else { NOTE });
         pen.put(&value, chip.x + chip.w / 2.0, chip.y + base(24.0, 14.0), Align::Center, vink);
         let mut rx = chip.right();
-        if rule == 1 {
-            // 脏车: the percent after the line, then its fixed win-rate condition
-            pen.put("%", rx, base_y, Align::Left, (13.0, 400, INK));
-            rx += pen.wide("%", (13.0, 400, INK)) + 6.0;
-            let trail = crate::lang::t("且胜率高于 50%").into_owned();
-            rx += pen.cut(&trail, rx, base_y, (xr - rx).max(0.0), Align::Left, (13.0, 400, INK));
-        }
         let edit = crate::lang::t("修改").into_owned();
         let leink = (13.0, 500, if hov { INK } else { LINK });
-        rx += 8.0;
         let ew = pen.wide(&edit, leink);
+        if rule == 1 {
+            // 脏车: the shortened standard on the same line; the win-rate and division/ship checks still apply
+            let trail = crate::lang::t("%，且驾驶特定船只").into_owned();
+            let room = (xr - rx - 8.0 - ew).max(0.0);
+            rx += pen.cut(&trail, rx, base_y, room, Align::Left, (13.0, 400, INK));
+        }
+        rx += 8.0;
         pen.put(&edit, rx, base_y, Align::Left, leink);
-        pen.hit(Rect::new(chip.x, y + 30.0, (rx + ew - chip.x).max(0.0), 28.0), Hit::BlThreshold(rule));
-        y += 30.0 + 28.0 + 8.0;
+        pen.hit(Rect::new(chip.x, y, (rx + ew - chip.x).max(0.0), 30.0), Hit::BlThreshold(rule));
+        y += 30.0 + 8.0;
         if rule + 1 < AUTO_TAGS.len() {
             pen.hairline(x0, y - 4.0, xr - x0);
         }

@@ -499,6 +499,8 @@ pub(super) enum News {
     Joint(u64, JointDisplay),
     Frame(u64, Frame),
     History(Vec<Past>),
+    /// By battle id, who was in a three-player division in that history battle (from `/history/div3`).
+    HistoryDiv3(std::collections::BTreeMap<String, Vec<i64>>),
     Recent(Option<Answer>),
     Curve(String, Vec<(f64, f64)>),
     Pulls(String, Vec<radar_core::live::divisions::PlayerPull>),

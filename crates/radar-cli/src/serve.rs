@@ -588,6 +588,7 @@ pub(crate) async fn serve(game_dir: &Path, forced_region: Option<game::Region>, 
                     }
                     Some(serde_json::Value::Array(items).to_string())
                 }
+                "/div3" => Some(serde_json::json!(history::three_divisions_by_battle(&logs)).to_string()),
                 one => match one.strip_prefix('/')?.split_once('/')? {
                     (id, "curve") => Some(serde_json::json!(history::curve(&logs, id)?).to_string()),
                     (id, "pulls") => Some(history::pulls(&logs, id)?.to_string()),

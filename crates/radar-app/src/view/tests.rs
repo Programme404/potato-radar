@@ -5116,6 +5116,17 @@ fn the_auto_mark_card_has_three_switches_and_editable_thresholds() {
         let t = texts(&p);
         assert!(t.contains(&"自动标记") && t.contains(&"已关闭"), "{t:?}");
         assert!(t.contains(&"1,000") && t.contains(&"80") && t.contains(&"1,300"), "defaults on show: {t:?}");
+        assert!(t.contains(&"三排率高于") && t.contains(&"%，且驾驶特定船只"), "the shortened dirty standard: {t:?}");
+        assert!(!t.iter().any(|s| s.contains("胜率高于") || s.contains("混合型战舰")), "the long dirty description is gone: {t:?}");
+        let ty = |want: &str| {
+            p.scene.items.iter().find_map(|i| if let Kind::Text { text, y, .. } = &i.kind { (text == want).then_some(*y) } else { None })
+        };
+        let tag_y = ty("海猴").expect("the 海猴 label");
+        assert!(ty("平均基础经验低于").is_some_and(|y| (y - tag_y).abs() < 2.0), "海猴 and its standard share one line");
+        let tag_y = ty("脏车").expect("the 脏车 label");
+        assert!(ty("三排率高于").is_some_and(|y| (y - tag_y).abs() < 2.0), "脏车 and its standard share one line");
+        let tag_y = ty("大佬").expect("the 大佬 label");
+        assert!(ty("平均基础经验高于").is_some_and(|y| (y - tag_y).abs() < 2.0), "大佬 and its standard share one line");
         let hits: Vec<Hit> = p.hits.iter().map(|(_, h)| *h).collect();
         for i in 0..3 {
             assert!(hits.contains(&Hit::BlRule(i)), "switch of rule {i}");

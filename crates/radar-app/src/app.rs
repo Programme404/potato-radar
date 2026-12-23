@@ -247,6 +247,11 @@ pub struct Radar {
     measure: Box<dyn TextMeasure>,
     live: Model,
     history: Option<Vec<Past>>,
+    /// Which accounts were in a three-player division in each history battle, from `/history/div3`; None until
+    /// that answer (or when the history is reloaded).
+    hist_div3: Option<std::collections::BTreeMap<String, Vec<i64>>>,
+    /// The one-click re-mark was pressed while the divisions were still on their way.
+    hist_remark_waiting: bool,
     recent: Option<Got>,
     /// Precomputed history rows by day for the current `history` / `recent`.
     hist_days: Vec<(String, Vec<view::Entry>)>,
@@ -725,6 +730,8 @@ impl Radar {
             measure,
             live: Model::default(),
             history: None,
+            hist_div3: None,
+            hist_remark_waiting: false,
             recent: None,
             hist_days: Vec::new(),
             opened: None,
@@ -1327,6 +1334,11 @@ impl Radar {
     fn fetch_of<T: DeserializeOwned + 'static>(&self, id: &str, what: &'static str, news: fn(String, T) -> News) {
         let id = id.to_string();
         self.fetch(move |port| get(port, &format!("/history/{id}/{what}")).map(|t| news(id, t)));
+    }
+
+    /// Asks which accounts were in a three-player division in each history battle.
+    fn fetch_history_div3(&self) {
+        self.fetch(|port| get::<std::collections::BTreeMap<String, Vec<i64>>>(port, "/history/div3").map(News::HistoryDiv3));
     }
 
     /// Asks for the review of the live battle if it is over and `news` says there is something new to tell it by.
@@ -2274,14 +2286,27 @@ impl Radar {
         }
     }
 
+    /// In this live battle, whether `account` is in a three-player division: None until the stream's roster is in.
+    fn live_three(&self, account: &str) -> Option<bool> {
+        let f = self.live.frame.as_ref()?;
+        if f.pulls.is_empty() && f.divisions.is_empty() {
+            return None;
+        }
+        let account: i64 = account.parse().ok()?;
+        Some(f.divisions.iter().any(|d| d.accounts.len() == 3 && d.accounts.contains(&account)))
+    }
+
     /// 自动标记: reads the live battle's roster and puts 海猴 / 脏车 / 大佬 on the players matching each rule that is
-    /// switched on. `bl_seen`/`bl_dropped` are per battle. Writes only when it marks someone. Hidden stats, bots, the
-    /// user and rows whose stats are not in yet are left alone until they are.
+    /// switched on. 脏车 also needs a three-player division this battle and a carrier, submarine or spotting hybrid as
+    /// the ship sailed; until the roster's divisions are in that account is looked at again. `bl_seen`/`bl_dropped`
+    /// are per battle. Writes only when it marks someone. Hidden stats, bots, the user and rows whose stats are not in
+    /// yet are left alone until they are.
     fn auto_mark(&mut self) {
         if !self.notes.auto_mark.any_enabled() {
             return;
         }
         let Some(b) = self.live.battle.as_ref() else { return };
+        let auto = self.notes.auto_mark;
         let mut candidates: Vec<(String, String, notes::AutoStats)> = Vec::new();
         let mut decided: Vec<String> = Vec::new();
         for p in b.everyone() {
@@ -2297,10 +2322,18 @@ impl Radar {
             if p.pending.iter().any(|w| w == "stats" || w == "extras") {
                 continue;
             }
-            decided.push(id.to_string());
-            candidates.push((id.to_string(), p.name.clone(), auto_stats(p)));
+            let mut stats = auto_stats(p);
+            if auto.dirty {
+                stats.in_three = self.live_three(id);
+                if stats.in_three.is_some() {
+                    decided.push(id.to_string());
+                }
+            } else {
+                decided.push(id.to_string());
+            }
+            candidates.push((id.to_string(), p.name.clone(), stats));
         }
-        if decided.is_empty() {
+        if candidates.is_empty() {
             return;
         }
         self.bl_seen.extend(decided);
@@ -2363,16 +2396,25 @@ impl Radar {
 
     /// 从本地对局记录一键标记: re-judges everyone found in the local battle records against the rules that are switched
     /// on. Each such rule's tag is put on a player its line matches and taken off one it does not; tags of rules
-    /// that are off are left alone. The newest record's stats for an account are used; one with none is left as he
-    /// is. Counts how many people's tag state changed and puts the result beside the button for two seconds.
+    /// that are off are left alone. The newest record's stats (and whether he was in a three-player division then)
+    /// are used; one with no stats is left as he is. Counts how many people's tag state changed and puts the result
+    /// beside the button for two seconds.
     fn recheck_history(&mut self) {
         if self.history.is_none() {
             // the page asks for /history when it opens; nothing to judge until that answer comes
+            self.hist_remark_waiting = true;
             self.fetch(|port| get::<Vec<Past>>(port, "/history").map(|h| News::History(h.into_iter().map(Past::settled).collect())));
             return;
         }
+        let Some(div3) = self.hist_div3.as_ref() else {
+            // the divisions of each history battle come from the log frames, in an answer of their own
+            self.hist_remark_waiting = true;
+            self.fetch_history_div3();
+            return;
+        };
         let mut seen: std::collections::BTreeMap<String, (String, Option<notes::AutoStats>)> = Default::default();
         for past in self.history.iter().flatten() {
+            let three = div3.get(&past.id);
             for p in past.battle.everyone() {
                 if p.is_self || p.status == "bot" {
                     continue;
@@ -2381,7 +2423,9 @@ impl Radar {
                 let entry = seen.entry(id.to_string()).or_insert_with(|| (p.name.clone(), None));
                 if entry.1.is_none() && p.overall.is_some() {
                     // the newest record first: the first stats seen for him are the latest ones known
-                    entry.1 = Some(auto_stats(p));
+                    let mut stats = auto_stats(p);
+                    stats.in_three = Some(three.is_some_and(|accounts| accounts.contains(&id.parse::<i64>().unwrap_or(0))));
+                    entry.1 = Some(stats);
                 }
             }
         }
@@ -2713,15 +2757,29 @@ fn after_update(had: bool, seen: &str, running: &str) -> Option<&'static str> {
     Some(if seen.is_empty() { "" } else { Box::leak(seen.to_owned().into_boxed_str()) })
 }
 
-/// Where an install was found and when it was last played; `auto` when the server follows it without being told to.
+/// The ships 脏车 counts this battle: every carrier and submarine, and the hybrid ships that can spot with their
+/// aircraft squadrons (`notes::DIRTY_HYBRIDS`; a stand-in ship is judged by the ship it stands in for).
+fn dirty_ship(p: &crate::battle::Player) -> bool {
+    let ship = &p.ship;
+    matches!(ship.kind.as_str(), "AirCarrier" | "Submarine")
+        || notes::DIRTY_HYBRIDS.contains(&ship.id.as_str())
+        || ship.stand_in.as_deref().is_some_and(|id| notes::DIRTY_HYBRIDS.contains(&id))
+}
+
 /// What 自动标记 looks at in a battle's row: the account stats the view carries (None when not read).
 fn auto_stats(p: &crate::battle::Player) -> notes::AutoStats {
-    p.overall.as_ref().map_or_else(notes::AutoStats::default, |o| notes::AutoStats {
-        avg_xp: o.avg_xp,
-        battles: Some(o.battles),
-        win_rate: Some(o.win_rate),
-        div3_battles: o.div3_battles,
-    })
+    let ship = dirty_ship(p);
+    p.overall.as_ref().map_or_else(
+        || notes::AutoStats { dirty_ship: ship, ..notes::AutoStats::default() },
+        |o| notes::AutoStats {
+            avg_xp: o.avg_xp,
+            battles: Some(o.battles),
+            win_rate: Some(o.win_rate),
+            div3_battles: o.div3_battles,
+            in_three: None,
+            dirty_ship: ship,
+        },
+    )
 }
 
 fn game_note(g: &Found, now: std::time::SystemTime, auto: bool) -> String {
@@ -2979,13 +3037,25 @@ impl App for Radar {
                         self.marks.alerted = alerted;
                     }
                     self.review_live(news);
+                    // the roster's divisions (三排) come with a frame, after the battle's first data
+                    self.auto_mark();
                 }
                 News::Frame(_, _) => {}
                 News::History(list) => {
                     self.history = Some(list);
+                    self.hist_div3 = None;
                     self.refresh_hist_days();
                     if self.recent.is_some() {
                         self.sync_mode();
+                    }
+                    if self.hist_remark_waiting {
+                        self.fetch_history_div3();
+                    }
+                }
+                News::HistoryDiv3(map) => {
+                    self.hist_div3 = Some(map);
+                    if std::mem::take(&mut self.hist_remark_waiting) {
+                        self.recheck_history();
                     }
                 }
                 // a failed ask keeps what was read before, and says so
