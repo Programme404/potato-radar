@@ -3445,7 +3445,7 @@ fn toggle_new_win_model_updates_pref_without_restarting_server() {
 /// under the line (750 by default), and leaves the user, bots, hidden rows and a hand-unmarked player alone.
 #[test]
 fn auto_mark_puts_the_blacklist_tag_on_under_the_line_only_when_switched_on() {
-    use radar_core::notes::{BLACKLIST, FROM_GAME};
+    use radar_core::notes::{BLACKLIST, FROM_AUTO, FROM_GAME};
     let (tell, news) = channel();
     let mut r = Radar::bare(0, Box::new(Flat), news, None, Saved::default());
     let mut b = crate::view::tests::fixture();
@@ -3474,6 +3474,8 @@ fn auto_mark_puts_the_blacklist_tag_on_under_the_line_only_when_switched_on() {
     assert!(!r.notes.has_tag(&high, BLACKLIST) && !r.notes.has_tag(&me, BLACKLIST) && !r.notes.has_tag(&hidden, BLACKLIST));
     assert_eq!(r.notes.people.len(), 5, "{:?}", r.notes.people.keys().collect::<Vec<_>>());
     assert!(!r.notes.has_hidden(&low_ally, FROM_GAME), "an automatic mark is not a game import");
+    assert!(r.notes.has_hidden(&low_ally, FROM_AUTO) && r.notes.has_hidden(&low_enemy, FROM_AUTO), "自动标记's own source tag");
+    assert!(!r.notes.has_hidden(&me, FROM_AUTO), "the user was not marked");
 
     // off: a later update of the same battle gives nobody new the tag
     r.click(Hit::BlEnabled);
@@ -3501,8 +3503,10 @@ fn auto_mark_puts_the_blacklist_tag_on_under_the_line_only_when_switched_on() {
     assert!(!r.bl_error.is_empty());
 
     // taking the tag off by hand holds for the rest of this battle: the next update does not put it back
-    r.click(Hit::BlRemove(high.parse().unwrap()));
+    r.click(Hit::Player(false, 4)); // the 1191.86 ally, opened in 阵容: its 黑名单 chip is the built-in tag's
+    r.click(Hit::NoteTag(8));
     assert!(!r.notes.has_tag(&high, BLACKLIST));
+    assert!(!r.notes.has_hidden(&high, FROM_AUTO), "taking the tag off drops 自动标记's source tag");
     tell.send(News::Update(r.live_starts(), b2.clone())).unwrap();
     r.woken();
     assert!(!r.notes.has_tag(&high, BLACKLIST));
@@ -3516,61 +3520,83 @@ fn auto_mark_puts_the_blacklist_tag_on_under_the_line_only_when_switched_on() {
     tell.send(News::Battle(next, b3, Vec::new())).unwrap();
     r.woken();
     assert!(r.notes.has_tag(&hidden, BLACKLIST));
+    assert!(r.notes.has_hidden(&hidden, FROM_AUTO));
     assert!(r.notes.has_tag(&high, BLACKLIST), "a new battle may mark the one taken off in the last one again");
 }
 
-/// 小本本 → 自动标记: local battle records are listed, a battle opens its players, and 标记 / 已标记 put the ordinary
-/// 黑名单 tag on or off by hand. Its card is folded, switched and closed through the page's own hit areas.
+/// 从本地对局记录一键标记: re-judges everyone in the records with the current line; adds 黑名单 to those under it
+/// (with FROM_AUTO), removes the tag only from 自动标记's own (not manual, game or no-source tags), and shows the
+/// number changed for two seconds in place of the count.
 #[test]
-fn auto_mark_takes_the_blacklist_tag_on_and_off_from_local_battle_records() {
-    use radar_core::notes::{BLACKLIST, FROM_GAME};
+fn one_click_remarks_local_battle_records_with_the_current_line() {
+    use radar_core::notes::{BLACKLIST, FROM_AUTO, FROM_GAME};
     let (_tell, news) = channel();
     let mut r = Radar::bare(0, Box::new(Flat), news, None, Saved::default());
-    let got = answer();
-    let history = logged(&got);
-    r.history = Some(history);
-    r.view.size = (1060.0, 2400.0);
+    let mut b = crate::view::tests::fixture();
+    b.allies.players[1].score = Some(10.0); // self: never touched
+    let me = b.allies.players[1].account_id.clone().unwrap();
+    let add1 = b.allies.players[0].account_id.clone().unwrap(); // 34.82, under 750
+    let manual = b.allies.players[2].account_id.clone().unwrap(); // 42.90, tagged by hand
+    let hidden = b.allies.players[3].account_id.clone().unwrap(); // no 评分
+    let high = b.allies.players[4].account_id.clone().unwrap(); // 1191.86, not under 750
+    let auto_keep = b.allies.players[5].account_id.clone().unwrap(); // 579.55, auto and under: stays, no change
+    let add2 = b.enemies.players[0].account_id.clone().unwrap(); // 694.66, under
+    let manual_over = b.enemies.players[1].account_id.clone().unwrap(); // 1361.91, tagged by hand: stays
+    let hidden2 = b.enemies.players[2].account_id.clone().unwrap();
+    let auto_drop = b.enemies.players[3].account_id.clone().unwrap(); // 757.96: auto and over: removed
+    let game_over = b.enemies.players[4].account_id.clone().unwrap(); // 1440.53: game tag: stays
+    let add3 = b.enemies.players[5].account_id.clone().unwrap(); // 604.21, under
+
+    r.notes.make(&manual, "manual", BLACKLIST, 1);
+    r.notes.make(&auto_keep, "auto_keep", BLACKLIST, 2);
+    r.notes.hide(&auto_keep, FROM_AUTO);
+    r.notes.make(&manual_over, "manual_over", BLACKLIST, 3);
+    r.notes.make(&auto_drop, "auto_drop", BLACKLIST, 4);
+    r.notes.hide(&auto_drop, FROM_AUTO);
+    r.notes.make(&game_over, "game_over", BLACKLIST, 5);
+    r.notes.hide(&game_over, FROM_GAME);
+    r.notes.make(&hidden, "hidden", "大佬", 6); // other tag, no 评分
+
+    let past = Past { id: "20261213_215811".into(), battle: b, result: None, duration: None, account: None }.settled();
+    r.history = Some(vec![past]);
+    r.view.size = (1060.0, 1200.0); // tall enough for the card
     r.click(Hit::Tab(Tab::Notebook));
     r.settle();
-
-    let (id, id64, name) = {
-        let h = r.history.as_ref().unwrap();
-        let p = h[0].battle.everyone().find(|p| !p.is_self && p.account_id.as_deref().is_some_and(|a| a.parse::<u64>().is_ok_and(|n| n > 0))).expect("a player of a local battle");
-        let id = p.account_id.clone().unwrap();
-        (id.clone(), id.parse::<u64>().unwrap(), p.name.clone())
-    };
-    assert!(r.at(Hit::BlEnabled).is_some() && r.at(Hit::BlThreshold).is_some(), "the auto-mark card is on 小本本");
+    assert!(!r.notes.auto_mark.enabled, "the one-click uses the line even when automatic marking is off");
+    assert!(r.at(Hit::BlLocal).is_some(), "one-click button");
     r.press(Hit::BlLocal);
-    assert_eq!(r.bl_show, 5);
-    assert!(r.at(Hit::BlBattle(0)).is_some());
-    r.press(Hit::BlBattle(0));
-    let first_id = r.history.as_ref().unwrap()[0].id.clone();
-    assert_eq!(r.bl_pick.as_deref(), Some(first_id.as_str()));
-    assert!(r.at(Hit::BlAdd(id64)).is_some(), "the opened battle lists a 标记 button for its players");
-    r.press(Hit::BlAdd(id64));
-    assert!(r.notes.has_tag(&id, BLACKLIST), "the pick is the ordinary 黑名单 tag in notes");
-    assert_eq!(r.notes.get(&id).unwrap().name, name);
-    assert!(!r.notes.has_hidden(&id, FROM_GAME), "picking by hand is not a game import");
-    assert!(r.at(Hit::BlRemove(id64)).is_some() && r.at(Hit::BlAdd(id64)).is_none());
-    r.press(Hit::BlRemove(id64));
-    assert!(!r.notes.has_tag(&id, BLACKLIST));
-    assert!(r.at(Hit::BlAdd(id64)).is_some());
 
-    // fold: the header's switch remains, the body's buttons do not
-    r.press(Hit::BlFold);
-    assert!(!r.bl_open && r.at(Hit::BlEnabled).is_some() && r.at(Hit::BlLocal).is_none());
-    r.press(Hit::BlFold);
-    assert!(r.bl_open && r.at(Hit::BlLocal).is_some());
+    for id in [&add1, &add2, &add3] {
+        assert!(r.notes.has_tag(id, BLACKLIST) && r.notes.has_hidden(id, FROM_AUTO), "newly marked {id}");
+    }
+    assert!(!r.notes.has_tag(&auto_drop, BLACKLIST) && !r.notes.has_hidden(&auto_drop, FROM_AUTO), "auto, over the line: removed");
+    assert!(r.notes.has_tag(&auto_keep, BLACKLIST) && r.notes.has_hidden(&auto_keep, FROM_AUTO), "auto, still under: no change");
+    assert!(r.notes.has_tag(&manual, BLACKLIST) && !r.notes.has_hidden(&manual, FROM_AUTO), "manual stays untouched");
+    assert!(r.notes.has_tag(&manual_over, BLACKLIST) && !r.notes.has_hidden(&manual_over, FROM_AUTO));
+    assert!(r.notes.has_tag(&game_over, BLACKLIST) && r.notes.has_hidden(&game_over, FROM_GAME) && !r.notes.has_hidden(&game_over, FROM_AUTO), "game import stays untouched");
+    assert!(r.notes.has_tag(&hidden, "大佬") && !r.notes.has_tag(&hidden, BLACKLIST), "no 评分: left alone");
+    assert!(!r.notes.has_tag(&hidden2, BLACKLIST) && !r.notes.has_tag(&me, BLACKLIST) && !r.notes.has_tag(&high, BLACKLIST));
+    let expected = "已从历史对局中重新标记了4人"; // 3 adds + 1 removal
+    assert_eq!(r.bl_flash.as_ref().map(|(s, _)| s.as_str()), Some(expected));
+    assert_eq!(r.lists().bl_flash, Some(expected));
+    let until = r.bl_flash.as_ref().unwrap().1;
+    assert!(r.next_wake().is_some_and(|s| s <= 2.0 && s > 0.0), "the window is asked to wake at the end of the two seconds");
+    // after two seconds the count is back and the message is gone
+    r.tick(until + 0.01, r.view.size, r.view.scale);
+    assert!(r.bl_flash.is_none() && r.lists().bl_flash.is_none());
+    r.frame();
+    // a second click changes nobody: says so for two seconds as well
+    r.click(Hit::BlLocal);
+    assert_eq!(r.bl_flash.as_ref().map(|(s, _)| s.as_str()), Some("没有新增的标记！"));
+    assert_eq!(r.bl_flash.as_ref().map(|(s, _)| s.as_str()), r.lists().bl_flash);
+    let until = r.bl_flash.as_ref().unwrap().1;
+    r.tick(until + 0.01, r.view.size, r.view.scale);
+    assert!(r.bl_flash.is_none());
 
-    // the auto switch only governs automatic marking: the picker and a tag put on by hand stay when it is off
-    r.press(Hit::BlAdd(id64));
-    r.press(Hit::BlEnabled);
-    assert!(r.notes.auto_mark.enabled && r.at(Hit::BlLocal).is_some());
-    r.press(Hit::BlEnabled);
-    assert!(!r.notes.auto_mark.enabled && r.at(Hit::BlLocal).is_some() && r.notes.has_tag(&id, BLACKLIST));
-
-    // close the picker: no battle rows, and the button opens it again
-    r.press(Hit::BlLocal);
-    assert_eq!((r.bl_show, r.bl_pick.as_deref()), (0, None));
-    assert!(r.at(Hit::BlLocal).is_some() && r.at(Hit::BlBattle(0)).is_none());
+    // the current line is used: 800 brings in the 757.96 auto tag that was removed
+    r.note("", "", |n, _| n.auto_mark.below = 800.0);
+    r.click(Hit::BlLocal);
+    assert!(r.notes.has_tag(&auto_drop, BLACKLIST) && r.notes.has_hidden(&auto_drop, FROM_AUTO), "under the new line it is marked again");
+    assert_eq!(r.bl_flash.as_ref().map(|(s, _)| s.as_str()), Some("已从历史对局中重新标记了1人"));
+    assert!(!r.notes.auto_mark.enabled, "the one-click did not switch automatic marking on");
 }

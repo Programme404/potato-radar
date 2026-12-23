@@ -804,16 +804,12 @@ pub enum Hit {
     BookFold(usize),
     BookDropTag(usize),
     BookDropPerson,
-    /// 自动标记「黑名单」 on 小本本: the switch; edit the rating line; fold the card; open or close the local-battle
-    /// picker; a battle in it; show more battles; put the 黑名单 tag (`u64` account) on or take it off.
+    /// 自动标记「黑名单」 on 小本本: the switch; edit the rating line; fold the card; run the one-click re-mark over
+    /// the local battle records.
     BlEnabled,
     BlThreshold,
     BlFold,
     BlLocal,
-    BlBattle(usize),
-    BlMore,
-    BlAdd(u64),
-    BlRemove(u64),
     Contacts,
     WatchList,
     /// A question of 帮助, opened under its row or closed, and its top-level category pill.

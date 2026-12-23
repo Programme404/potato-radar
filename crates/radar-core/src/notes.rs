@@ -15,6 +15,9 @@ pub const BLACKLIST: &str = "黑名单";
 /// The hidden tag on a person whose 黑名单 tag came from the game's contact list (so the imports can be filtered
 /// out later); never drawn as a chip, a sticker or counted as a tag.
 pub const FROM_GAME: &str = "from_game";
+/// The hidden tag on someone 自动标记 put the 黑名单 tag on: the only ones a re-judge of the records may take it off
+/// again (a manual, imported or game tag stays whatever the line says).
+pub const FROM_AUTO: &str = "from_auto";
 /// Characters of a line, and of a tag the user makes.
 pub const TEXT_MAX: usize = 100;
 pub const TAG_MAX: usize = 8;
@@ -194,7 +197,7 @@ impl Notes {
                 drop(n.tags.remove(i));
                 // the game-import mark belongs to the 黑名单 tag only: taking the tag off takes the mark off
                 if tag == BLACKLIST {
-                    n.hidden_tags.retain(|h| h != FROM_GAME);
+                    n.hidden_tags.retain(|h| h != FROM_GAME && h != FROM_AUTO);
                 }
             }
             None => n.tags.push(tag.into()),
@@ -271,7 +274,7 @@ impl Notes {
             let before = n.tags.len();
             n.tags.retain(|t| t != tag);
             if tag == BLACKLIST {
-                n.hidden_tags.retain(|h| h != FROM_GAME);
+                n.hidden_tags.retain(|h| h != FROM_GAME && h != FROM_AUTO);
             }
             let had = n.tags.len() < before;
             if had {

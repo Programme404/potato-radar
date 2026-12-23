@@ -51,12 +51,11 @@ pub struct Lists<'a> {
     pub book_open: &'a [Option<String>],
     pub book: Option<&'a (BookSec, u64)>,
     pub drop_tag: Option<&'a str>,
-    /// 自动标记「黑名单」: whether its card is unfolded, the local battle opened in its picker (`bl_pick`), how
-    /// many of the local battles are listed (`bl_show`: 0 = closed), and why the last level typed was not taken.
+    /// 自动标记「黑名单」: whether its card is unfolded, why the last level typed was not taken, and the result of the
+    /// last one-click re-mark of the local records while it is on show (for two seconds, then back to the count).
     pub bl_open: bool,
-    pub bl_pick: Option<&'a str>,
-    pub bl_show: usize,
     pub bl_error: &'a str,
+    pub bl_flash: Option<&'a str>,
     /// Whether the release's first answering line is GitHub itself (line 0).
     pub from_github: bool,
     /// Overrides `crate::update::running()` for offscreen shots and tests.

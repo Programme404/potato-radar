@@ -5139,41 +5139,32 @@ fn the_auto_mark_card_uses_the_blacklist_tag_group() {
 }
 
 #[test]
-fn the_auto_mark_picker_puts_the_blacklist_tag_on_and_off() {
-    use radar_core::notes::{BLACKLIST, FROM_GAME};
+fn the_auto_mark_card_shows_the_one_click_result_in_place_of_the_count() {
+    use radar_core::notes::BLACKLIST;
     let mut notes = radar_core::notes::Notes::default();
+    notes.make("11", "Wang", BLACKLIST, 10);
     let mut b = fixture();
     b.map = "99_Not_Yet".into();
-    b.mode = "pvp".into();
-    let chosen = b.everyone().find(|p| !p.is_self && p.account_id.as_deref().is_some_and(|a| a.parse::<u64>().is_ok()) && p.score.is_some()).expect("a scored player");
-    let id: u64 = chosen.account_id.as_deref().unwrap().parse().unwrap();
-    let sid = id.to_string();
-    let name = chosen.name.clone();
     let past = Past { id: "20261213_215811".into(), battle: b, result: None, duration: None, account: None }.settled();
     let history = [past];
     let v = View { tab: Tab::Notebook, size: (1060.0, 1800.0), ..view() };
-    {
-        let d = Lists { notes: Some(&notes), history: Some(&history), bl_open: true, bl_show: 5, bl_pick: Some("20261213_215811"), ..Lists::default() };
-        let p = super::page(&Model::default(), &d, &v, &Flat);
-        let t = texts(&p);
-        assert!(t.contains(&"收起本地对局记录") && t.iter().any(|t| t.contains("12-13 21:58")), "{t:?}");
-        assert!(t.iter().any(|t| *t == name.as_str()));
-        assert!(p.hits.iter().any(|(_, h)| *h == Hit::BlAdd(id)), "the player row has a 标记 button for {id}");
-    }
-
-    // adding it by hand is just the 黑名单 tag in the notes: the row's button becomes 已标记 / takes the tag off
-    notes.make(&sid, &name, BLACKLIST, 50);
-    let d = Lists { notes: Some(&notes), history: Some(&history), bl_open: true, bl_show: 5, bl_pick: Some("20261213_215811"), ..Lists::default() };
+    let d = Lists { notes: Some(&notes), history: Some(&history), bl_open: true, ..Lists::default() };
     let p = super::page(&Model::default(), &d, &v, &Flat);
-    let hits: Vec<Hit> = p.hits.iter().map(|(_, h)| *h).collect();
-    assert!(hits.contains(&Hit::BlRemove(id)) && !hits.contains(&Hit::BlAdd(id)), "once marked the button takes the tag off");
-    assert!(texts(&p).contains(&"已标记"));
-    assert!(notes.has_tag(&sid, BLACKLIST) && !notes.has_hidden(&sid, FROM_GAME), "a pick by hand is not a game import");
-
-    let closed = Lists { bl_show: 0, bl_pick: None, ..d };
-    let p = super::page(&Model::default(), &closed, &v, &Flat);
     let t = texts(&p);
-    assert!(t.contains(&"从本地对局记录标记「黑名单」") && !p.hits.iter().any(|(_, h)| matches!(h, Hit::BlAdd(_) | Hit::BlBattle(_))), "{t:?}");
+    assert!(t.contains(&"从本地对局记录一键标记") && t.contains(&"本机 1 局"), "{t:?}");
+    assert!(p.hits.iter().any(|(_, h)| *h == Hit::BlLocal));
+
+    let said = "已从历史对局中重新标记了3人".to_string();
+    let flash = Lists { bl_flash: Some(said.as_str()), ..d };
+    let p = super::page(&Model::default(), &flash, &v, &Flat);
+    let t = texts(&p);
+    assert!(t.contains(&"已从历史对局中重新标记了3人") && !t.contains(&"本机 1 局"), "result takes the count's place: {t:?}");
+
+    let said = "没有新增的标记！".to_string();
+    let flash = Lists { bl_flash: Some(said.as_str()), ..d };
+    let p = super::page(&Model::default(), &flash, &v, &Flat);
+    let t = texts(&p);
+    assert!(t.contains(&"没有新增的标记！") && !t.contains(&"本机 1 局"), "{t:?}");
 }
 
 #[test]
@@ -5187,10 +5178,20 @@ fn the_auto_mark_card_speaks_every_language_at_the_narrowest_width() {
     b.map = "99_Not_Yet".into();
     let past = Past { id: "20261213_215811".into(), battle: b, result: None, duration: None, account: None }.settled();
     let history = [past];
-    let d = Lists { notes: Some(&notes), history: Some(&history), bl_open: true, bl_show: 5, bl_pick: Some("20261213_215811"), ..Lists::default() };
+    let d = Lists { notes: Some(&notes), history: Some(&history), bl_open: true, ..Lists::default() };
+    let en_success = {
+        crate::lang::set(Lang::En);
+        crate::lang::fmt("已从历史对局中重新标记了{}人", &["2"])
+    };
+    let en_none = {
+        crate::lang::set(Lang::En);
+        crate::lang::t("没有新增的标记！").into_owned()
+    };
     for lang in [Lang::Zh, Lang::En, Lang::Ja, Lang::Tw] {
         for w in [480.0, 1060.0] {
             let v = View { tab: Tab::Notebook, size: (w, 2200.0), prefs: Prefs { lang, ..view().prefs }, ..view() };
+            let flash = (lang == Lang::En).then(|| if w == 480.0 { en_success.as_str() } else { en_none.as_str() });
+            let d = Lists { bl_flash: flash, ..d };
             let p = super::page(&Model::default(), &d, &v, &Flat);
             if lang == Lang::En {
                 let bad: Vec<&str> = texts(&p).into_iter().filter(|t| t.chars().any(|c| c >= '\u{2e80}')).collect();

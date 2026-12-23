@@ -333,12 +333,11 @@ pub struct Radar {
     /// battle: neither gets it again by the next stats update. Cleared when a new battle comes in.
     bl_seen: std::collections::BTreeSet<String>,
     bl_dropped: std::collections::BTreeSet<String>,
-    /// 小本本 → 自动标记「黑名单」: its card unfolded, the local battle opened in its picker (by history id), how
-    /// many of the local battles are listed (0 = picker closed), and why the last line typed was not taken.
+    /// 小本本 → 自动标记「黑名单」: its card unfolded, why the last line typed was not taken, and the message of the
+    /// last one-click re-mark of the local records with the time (on the app's clock) it is on show until.
     bl_open: bool,
-    bl_pick: Option<String>,
-    bl_show: usize,
     bl_error: String,
+    bl_flash: Option<(String, f64)>,
     /// 帮助和反馈: feedback card state, draft text, remaining today quota, live edit sync, sequence guard.
     feedback_open: bool,
     feedback_draft: String,
@@ -796,9 +795,8 @@ impl Radar {
             bl_seen: Default::default(),
             bl_dropped: Default::default(),
             bl_open: true,
-            bl_pick: None,
-            bl_show: 0,
             bl_error: String::new(),
+            bl_flash: None,
             feedback_open: false,
             feedback_draft: String::new(),
             feedback_before_edit: None,
@@ -1818,7 +1816,22 @@ impl Radar {
             Hit::NoteTag(i) => {
                 if let Some((account, name, _)) = self.noted() {
                     let tag = self.notes.choices(&account).get(i).map(|t| t.to_string());
-                    self.note(&account, &name, |n, now| tag.into_iter().for_each(|t| n.toggle(&account, &name, &t, now)));
+                    let was = self.notes.has_tag(&account, notes::BLACKLIST);
+                    if let Some(t) = &tag {
+                        self.note(&account, &name, |n, now| n.toggle(&account, &name, t, now));
+                    }
+                    // taking 黑名单 off by hand in the live battle: 自动标记 does not put it back in this battle
+                    if tag.as_deref() == Some(notes::BLACKLIST) {
+                        let on = self.notes.has_tag(&account, notes::BLACKLIST);
+                        let live = self.live.battle.as_ref().is_some_and(|b| b.everyone().any(|p| p.account_id.as_deref() == Some(account.as_str())));
+                        if live {
+                            if was && !on {
+                                self.bl_dropped.insert(account);
+                            } else if !was && on {
+                                self.bl_dropped.remove(&account);
+                            }
+                        }
+                    }
                 }
             }
             // not while a line's box is open: its edit comes back by index, which a delete would shift onto the next line
@@ -1848,33 +1861,7 @@ impl Radar {
                 self.bl_open = !self.bl_open;
                 self.reset_bar_hint();
             }
-            Hit::BlLocal => {
-                if self.bl_show == 0 {
-                    self.bl_show = 5;
-                    if self.history.is_none() {
-                        self.fetch(|port| get::<Vec<Past>>(port, "/history").map(|h| News::History(h.into_iter().map(Past::settled).collect())));
-                    }
-                } else {
-                    self.bl_show = 0;
-                    self.bl_pick = None;
-                }
-                self.reset_bar_hint();
-            }
-            Hit::BlBattle(i) => {
-                let id = self.history.as_ref().and_then(|h| h.get(i)).map(|p| p.id.clone());
-                self.bl_pick = match (id, self.bl_pick.take()) {
-                    (Some(id), Some(open)) if open == id => None,
-                    (Some(id), _) => Some(id),
-                    (None, open) => open,
-                };
-                self.reset_bar_hint();
-            }
-            Hit::BlMore => {
-                self.bl_show = self.bl_show.saturating_add(10);
-                self.reset_bar_hint();
-            }
-            Hit::BlAdd(id) => self.bl_add(id),
-            Hit::BlRemove(id) => self.bl_remove(id),
+            Hit::BlLocal => self.recheck_history(),
             Hit::Book(sec, account) => {
                 let section = if sec == 0 {
                     Some(BookSec::Recent)
@@ -2323,6 +2310,7 @@ impl Radar {
         self.note("", "", |n, now| {
             for (account, name) in &adds {
                 n.make(account, name, notes::BLACKLIST, now);
+                n.hide(account, notes::FROM_AUTO);
             }
         });
     }
@@ -2365,35 +2353,56 @@ impl Radar {
         });
     }
 
-    /// Puts the 黑名单 tag on a player found in a local battle (or in the battle on show) by hand.
-    fn bl_add(&mut self, id: u64) {
-        let account = id.to_string();
-        let found = self
-            .live
-            .battle
-            .as_ref()
-            .into_iter()
-            .chain(self.history.iter().flatten().map(|p| &p.battle))
-            .flat_map(|b| b.everyone())
-            .find(|p| p.account_id.as_deref() == Some(account.as_str()))
-            .map(|p| p.name.clone());
-        let Some(name) = found else { return };
-        self.bl_dropped.remove(&account);
-        self.note("", "", |n, now| {
-            n.make(&account, &name, notes::BLACKLIST, now);
-        });
-    }
-
-    /// Takes the 黑名单 tag off a player (the picker's 已标记 button); 自动标记 leaves him alone for the rest of the
-    /// battle on show so the next stats update does not put it back.
-    fn bl_remove(&mut self, id: u64) {
-        let account = id.to_string();
-        self.note("", "", |n, now| {
-            n.toggle(&account, "", notes::BLACKLIST, now);
-        });
-        if self.live.battle.as_ref().is_some_and(|b| b.everyone().any(|p| p.account_id.as_deref() == Some(account.as_str()))) {
-            self.bl_dropped.insert(account);
+    /// 从本地对局记录一键标记: re-judges everyone found in the local battle records against the current rating line.
+    /// Players under it get the 黑名单 tag (and the hidden `FROM_AUTO` source tag); a player over it loses the tag
+    /// only if 自动标记 put it on (FROM_AUTO, and not also imported from the game) — a manual or game tag stays. The
+    /// latest 评分 seen for an account in the records is used; a player without one is left as he is. Counts how many
+    /// people's tag state changed and puts the result beside the button for two seconds.
+    fn recheck_history(&mut self) {
+        if self.history.is_none() {
+            // the page asks for /history when it opens; nothing to judge until that answer comes
+            self.fetch(|port| get::<Vec<Past>>(port, "/history").map(|h| News::History(h.into_iter().map(Past::settled).collect())));
+            return;
         }
+        let mut seen: std::collections::BTreeMap<String, (String, Option<f64>)> = Default::default();
+        for past in self.history.iter().flatten() {
+            for p in past.battle.everyone() {
+                if p.is_self || p.status == "bot" {
+                    continue;
+                }
+                let Some(id) = p.account_id.as_deref().filter(|a| a.parse::<u64>().is_ok_and(|n| n > 0)) else { continue };
+                let entry = seen.entry(id.to_string()).or_insert_with(|| (p.name.clone(), None));
+                // the newest record first: the first 评分 seen for him is the latest one known
+                if entry.1.is_none() {
+                    entry.1 = p.score;
+                }
+            }
+        }
+        let below = self.notes.auto_mark.below;
+        let mut changed = 0usize;
+        self.note("", "", |n, now| {
+            for (account, (name, rating)) in &seen {
+                let Some(rating) = rating else { continue };
+                let under = *rating < below;
+                let tagged = n.has_tag(account, notes::BLACKLIST);
+                if under && !tagged {
+                    n.make(account, name, notes::BLACKLIST, now);
+                    n.hide(account, notes::FROM_AUTO);
+                    changed += 1;
+                } else if !under && tagged && n.has_hidden(account, notes::FROM_AUTO) && !n.has_hidden(account, notes::FROM_GAME) {
+                    // only what 自动标记 put on is taken off; 手动 and game tags are never removed here
+                    n.toggle(account, name, notes::BLACKLIST, now);
+                    changed += 1;
+                }
+            }
+        });
+        let said = if changed == 0 {
+            crate::lang::t("没有新增的标记！").into_owned()
+        } else {
+            crate::lang::fmt("已从历史对局中重新标记了{}人", &[&changed.to_string()])
+        };
+        self.bl_flash = Some((said, self.now + 2.0));
+        self.bump_scene();
     }
 
     /// The system's one-line box over the chip or the text line just clicked (`input::ask`), on a thread of its own;
@@ -2650,7 +2659,7 @@ impl Radar {
             remaining: self.feedback_remaining,
             status: &self.feedback_status,
         });
-        Lists { history: self.history.as_deref(), recent: self.recent.as_ref(), hist_days: (!self.hist_days.is_empty()).then_some(self.hist_days.as_slice()), me, account, games: &self.game_rows, game: self.in_use(), game_pick: &self.game_pick, backup: [&self.backup[0], &self.backup[1]], release: self.release.as_ref().map(|r| &r.1), playback: self.playback.as_ref().filter(|_| self.opened.as_ref().is_some_and(|o| o.0 == REPLAY)), replay: &self.replay, notes: Some(&self.notes), contacts: &self.contacts, watchlist: &self.watchlist, found: &self.found, found_targets: &self.found_targets, mod_at: &self.mod_at, friends: self.friends.0.filter(|l| self.view.prefs.streamer || *l == radar_core::streamer::Link::Unsupported), mod_in: self.mod_in, drop_failed: self.drop_failed, book_open: &self.book_open, book: self.book.as_ref(), drop_tag: self.drop_tag.as_deref(), bl_open: self.bl_open, bl_pick: self.bl_pick.as_deref(), bl_show: self.bl_show, bl_error: &self.bl_error, from_github: self.release.as_ref().is_some_and(|r| r.0.first() == Some(&0)), running: None, feedback }
+        Lists { history: self.history.as_deref(), recent: self.recent.as_ref(), hist_days: (!self.hist_days.is_empty()).then_some(self.hist_days.as_slice()), me, account, games: &self.game_rows, game: self.in_use(), game_pick: &self.game_pick, backup: [&self.backup[0], &self.backup[1]], release: self.release.as_ref().map(|r| &r.1), playback: self.playback.as_ref().filter(|_| self.opened.as_ref().is_some_and(|o| o.0 == REPLAY)), replay: &self.replay, notes: Some(&self.notes), contacts: &self.contacts, watchlist: &self.watchlist, found: &self.found, found_targets: &self.found_targets, mod_at: &self.mod_at, friends: self.friends.0.filter(|l| self.view.prefs.streamer || *l == radar_core::streamer::Link::Unsupported), mod_in: self.mod_in, drop_failed: self.drop_failed, book_open: &self.book_open, book: self.book.as_ref(), drop_tag: self.drop_tag.as_deref(), bl_open: self.bl_open, bl_error: &self.bl_error, bl_flash: self.bl_flash.as_ref().filter(|(_, until)| *until > self.now).map(|(said, _)| said.as_str()), from_github: self.release.as_ref().is_some_and(|r| r.0.first() == Some(&0)), running: None, feedback }
     }
 
     fn cycle_account(&mut self) {
@@ -2714,6 +2723,10 @@ impl App for Radar {
     fn tick(&mut self, now: f64, size: (f32, f32), scale: f32) {
         let moved = size != self.view.size || scale != self.view.scale;
         self.now = now;
+        if self.bl_flash.as_ref().is_some_and(|(_, until)| now >= *until) {
+            self.bl_flash = None;
+            self.bump_scene();
+        }
         self.open_layout_if_ready();
         (self.view.size, self.view.scale) = (size, scale);
         if moved {
@@ -2853,6 +2866,9 @@ impl App for Radar {
             let s = secs.max(0.016);
             soonest = Some(soonest.map_or(s, |cur| cur.min(s)));
         };
+        if let Some((_, until)) = &self.bl_flash {
+            want(*until - self.now);
+        }
         if self.view.tip.is_none()
             && let Some((_, since)) = self.rest
             && since.is_finite()
@@ -2940,9 +2956,6 @@ impl App for Radar {
                 }
                 News::Frame(_, _) => {}
                 News::History(list) => {
-                    if self.bl_pick.as_ref().is_some_and(|id| !list.iter().any(|p| &p.id == id)) {
-                        self.bl_pick = None;
-                    }
                     self.history = Some(list);
                     self.refresh_hist_days();
                     if self.recent.is_some() {
