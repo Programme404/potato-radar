@@ -570,11 +570,8 @@ pub(super) fn page(pen: &mut Pen, d: &Lists, v: &View, y: f32) -> f32 {
     let everyone = notes.recent();
     let top = pen.heading(y, "小本本", &format!("{} 人", everyone.len()));
     let (left, right) = (pen.pane.0, pen.pane.1);
-    // 自定义黑名单: a group of its own, before anything imported from the game or ApeRadar
-    let mut top = top;
-    if let Some(bl) = d.blacklist {
-        top = super::blacklist::card(pen, bl, d, v, left, top, right - left) + 14.0;
-    }
+    // 自动标记「黑名单」: its switch and line; the marked people themselves are the ordinary 黑名单 tag group below
+    let top = super::automark::card(pen, notes, d, v, left, top, right - left) + 14.0;
     // 导入好友分组 + 导入 ApeRadar 名单: one two-row card, both feeding into the group picker below.
     let pitch = 48.0 + pen.hair;
     pen.fill(left, top, right - left, 48.0 + pitch, 8.0, WHITE);

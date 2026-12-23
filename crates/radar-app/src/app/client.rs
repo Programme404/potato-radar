@@ -560,6 +560,8 @@ pub enum Typed {
     Add(radar_core::notes::Place),
     Edit(usize),
     MapTag(usize),
+    /// 自动标记「黑名单」: the rating line typed into its box.
+    Threshold,
 }
 
 /// How many looks at the battle between two asks for /recent while 战绩 or 历史 is on show.

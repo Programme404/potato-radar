@@ -51,12 +51,12 @@ pub struct Lists<'a> {
     pub book_open: &'a [Option<String>],
     pub book: Option<&'a (BookSec, u64)>,
     pub drop_tag: Option<&'a str>,
-    /// 自定义黑名单 (radar_core::blacklist): the list with its switch, whether its card is unfolded, the local
-    /// battle opened in its picker (`bl_pick`), and how many of the local battles are listed (`bl_show`: 0 = closed).
-    pub blacklist: Option<&'a radar_core::blacklist::Blacklist>,
+    /// 自动标记「黑名单」: whether its card is unfolded, the local battle opened in its picker (`bl_pick`), how
+    /// many of the local battles are listed (`bl_show`: 0 = closed), and why the last level typed was not taken.
     pub bl_open: bool,
     pub bl_pick: Option<&'a str>,
     pub bl_show: usize,
+    pub bl_error: &'a str,
     /// Whether the release's first answering line is GitHub itself (line 0).
     pub from_github: bool,
     /// Overrides `crate::update::running()` for offscreen shots and tests.

@@ -5,7 +5,7 @@ mod shots;
 #[cfg(test)]
 pub(crate) mod tests;
 mod focus;
-mod blacklist;
+mod automark;
 mod help;
 mod history;
 mod notebook;
@@ -804,10 +804,10 @@ pub enum Hit {
     BookFold(usize),
     BookDropTag(usize),
     BookDropPerson,
-    /// 自定义黑名单 on 小本本: the switch; one of the rating levels (`Hit::BlBelow`); fold the card; open or close
-    /// the local-battle picker; a battle in it; show more battles; put a player (`u64` account) on or take him off.
+    /// 自动标记「黑名单」 on 小本本: the switch; edit the rating line; fold the card; open or close the local-battle
+    /// picker; a battle in it; show more battles; put the 黑名单 tag (`u64` account) on or take it off.
     BlEnabled,
-    BlBelow(u8),
+    BlThreshold,
     BlFold,
     BlLocal,
     BlBattle(usize),

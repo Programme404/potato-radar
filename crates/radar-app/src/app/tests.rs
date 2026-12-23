@@ -978,6 +978,10 @@ fn the_games_groups_are_put_on() {
     assert_eq!(r.notes.people.len(), 2);
     assert_eq!(r.contacts, "新贴了 2 人 · 黑名单 1 · DAlao 1");
     assert!(r.found.is_empty() && r.view.pick == 0);
+    // the game's own black list carries the hidden source tag; the other groups imported beside it do not
+    assert!(r.notes.has_hidden("3", radar_core::notes::FROM_GAME));
+    assert!(!r.notes.has_hidden("1", radar_core::notes::FROM_GAME) && !r.notes.has_hidden("2", radar_core::notes::FROM_GAME));
+    assert_eq!(r.notes.get("3").unwrap().tags, ["黑名单"]);
     // the window asking before the mod goes in: 不装 closes it and says so
     r.view.mod_ask = Some(crate::view::Ask::Notes);
     r.click(Hit::ModNo);
@@ -1049,6 +1053,7 @@ fn aperadar_watchlist_can_remap_target_tags() {
     assert_eq!(r.notes.get("100").unwrap().tags, ["大佬"]);
     assert_eq!(r.notes.get("200").unwrap().tags, ["黑名单"]);
     assert_eq!(r.notes.get("300").unwrap().tags, ["挂哥"]);
+    assert!(!r.notes.has_hidden("200", radar_core::notes::FROM_GAME), "ApeRadar's map to 黑名单 is not a game import");
     assert!(!r.notes.custom.contains(&"大佬".to_string()), "QUICK tag must not duplicate into custom");
     assert!(r.notes.custom.contains(&"挂哥".to_string()));
     assert_eq!(r.watchlist, "新贴了 3 人 · 大佬 1 · 黑名单 1 · 挂哥 1");
@@ -3436,76 +3441,89 @@ fn toggle_new_win_model_updates_pref_without_restarting_server() {
     assert!(r.view.prefs.new_win_model);
 }
 
-
-/// 自定义黑名单: the automatic rule reads a live battle's roster only while switched on, adds players under the chosen
-/// level, and leaves the user himself, bots, hidden rows and a player taken off by hand alone.
+/// 自动标记「黑名单」: reads a live battle's roster only while switched on, puts the ordinary 黑名单 tag on players
+/// under the line (750 by default), and leaves the user, bots, hidden rows and a hand-unmarked player alone.
 #[test]
-fn custom_blacklist_auto_adds_under_the_level_only_when_switched_on() {
+fn auto_mark_puts_the_blacklist_tag_on_under_the_line_only_when_switched_on() {
+    use radar_core::notes::{BLACKLIST, FROM_GAME};
     let (tell, news) = channel();
     let mut r = Radar::bare(0, Box::new(Flat), news, None, Saved::default());
     let mut b = crate::view::tests::fixture();
-    b.allies.players[1].score = Some(10.0); // the user, low on purpose: never put on his own list
+    b.allies.players[1].score = Some(10.0); // the user, low on purpose: never marks himself
     let me = b.allies.players[1].account_id.clone().unwrap();
     let low_ally = b.allies.players[0].account_id.clone().unwrap();
-    let high = b.allies.players[4].account_id.clone().unwrap(); // 1191.86, over 1100
-    let low_enemy = b.enemies.players[0].account_id.clone().unwrap();
+    let high = b.allies.players[4].account_id.clone().unwrap(); // 1191.86
+    let low_enemy = b.enemies.players[0].account_id.clone().unwrap(); // 694.66
+    let just_over = b.enemies.players[3].account_id.clone().unwrap(); // 757.96: not under 750
     let hidden = b.enemies.players[2].account_id.clone().unwrap();
     let fresh = b.enemies.players[1].account_id.clone().unwrap(); // 1361.91 for now
+    let others = [b.allies.players[2].account_id.clone().unwrap(), b.allies.players[5].account_id.clone().unwrap(), b.enemies.players[5].account_id.clone().unwrap()];
 
-    // off by default: the battle is read but nobody is put on
+    // off by default, 750 by default: the battle is read but nobody gets a tag
+    assert!(!r.notes.auto_mark.enabled && r.notes.auto_mark.below == 750.0);
     tell.send(News::Battle(r.live_starts(), b.clone(), Vec::new())).unwrap();
     r.woken();
-    assert!(r.blacklist.people.is_empty() && !r.blacklist.enabled);
+    assert!(r.notes.people.is_empty());
 
     r.click(Hit::BlEnabled); // on, reading the roster on show at once
-    assert!(r.blacklist.enabled);
-    let e = r.blacklist.get(&low_ally).expect("low ally listed");
-    assert_eq!((e.source, e.rating), (radar_core::blacklist::Source::Auto, Some(b.allies.players[0].score.unwrap())));
-    assert!(r.blacklist.get(&low_enemy).is_some() && r.blacklist.get(&me).is_none() && r.blacklist.get(&hidden).is_none());
-    assert!(r.blacklist.get(&high).is_none(), "1191.86 is not under 1100");
-    assert_eq!(r.blacklist.people.len(), 6, "everyone under 1100 except the user and the hidden row: {:?}", r.blacklist.people.keys().collect::<Vec<_>>());
+    assert!(r.notes.auto_mark.enabled);
+    for id in [&low_ally, &low_enemy].into_iter().chain(&others) {
+        assert!(r.notes.has_tag(id, BLACKLIST), "under 750: {id}");
+    }
+    assert!(!r.notes.has_tag(&just_over, BLACKLIST), "757.96 is not under 750");
+    assert!(!r.notes.has_tag(&high, BLACKLIST) && !r.notes.has_tag(&me, BLACKLIST) && !r.notes.has_tag(&hidden, BLACKLIST));
+    assert_eq!(r.notes.people.len(), 5, "{:?}", r.notes.people.keys().collect::<Vec<_>>());
+    assert!(!r.notes.has_hidden(&low_ally, FROM_GAME), "an automatic mark is not a game import");
 
-    // off: a later update of the same battle puts nobody new on
+    // off: a later update of the same battle gives nobody new the tag
     r.click(Hit::BlEnabled);
-    assert!(!r.blacklist.enabled);
+    assert!(!r.notes.auto_mark.enabled);
     let mut b2 = b.clone();
     b2.enemies.players[1].score = Some(100.0);
     tell.send(News::Update(r.live_starts(), b2.clone())).unwrap();
     r.woken();
-    assert!(r.blacklist.get(&fresh).is_none());
+    assert!(!r.notes.has_tag(&fresh, BLACKLIST));
 
-    // on again: the roster on show is checked at once, and the fresh low score comes in
+    // on again: the roster on show is checked at once, and the fresh low score gets it
     r.click(Hit::BlEnabled);
-    assert_eq!(r.blacklist.get(&fresh).and_then(|e| e.rating), Some(100.0));
+    assert!(r.notes.has_tag(&fresh, BLACKLIST));
 
-    // a higher level (6 = under 2100): the 1191.86 ally is now under it, as is the rest of the ready players
-    r.click(Hit::BlBelow(6));
-    assert_eq!(r.blacklist.below, 6);
-    assert!(r.blacklist.get(&high).is_some(), "changed level checks the current battle");
+    // a line typed in: 1200 pulls in the 1191.86 ally and rechecks the battle on show now
+    tell.send(News::Noted(String::new(), String::new(), Typed::Threshold, "1200".into())).unwrap();
+    r.woken();
+    assert_eq!(r.notes.auto_mark.below, 1200.0);
+    assert!(r.notes.has_tag(&high, BLACKLIST), "changed line checks the current battle");
+    assert!(r.notes.has_tag(&just_over, BLACKLIST));
+    // a line that is not a number is refused, and says so; the old line stays
+    tell.send(News::Noted(String::new(), String::new(), Typed::Threshold, "abc".into())).unwrap();
+    r.woken();
+    assert_eq!(r.notes.auto_mark.below, 1200.0);
+    assert!(!r.bl_error.is_empty());
 
-    // taking someone off by hand holds for the rest of this battle: the next update does not put him back
+    // taking the tag off by hand holds for the rest of this battle: the next update does not put it back
     r.click(Hit::BlRemove(high.parse().unwrap()));
-    assert!(r.blacklist.get(&high).is_none());
+    assert!(!r.notes.has_tag(&high, BLACKLIST));
     tell.send(News::Update(r.live_starts(), b2.clone())).unwrap();
     r.woken();
-    assert!(r.blacklist.get(&high).is_none());
+    assert!(!r.notes.has_tag(&high, BLACKLIST));
 
-    // a new battle starts afresh: it is read again under the still-on rule
+    // a new battle starts afresh: it is read again under the still-on rule and 1200's line
     let mut b3 = b2.clone();
-    b3.enemies.players[1].score = Some(3000.0);
+    b3.enemies.players[2].status = "ready".into();
     b3.enemies.players[2].score = Some(800.0); // the formerly hidden player now has a 评分
     let next = r.live_starts().wrapping_add(1);
     r.starts_override = Some(next);
     tell.send(News::Battle(next, b3, Vec::new())).unwrap();
     r.woken();
-    assert!(r.blacklist.get(&hidden).is_some());
-    assert_eq!(r.blacklist.get(&fresh).and_then(|e| e.rating), Some(100.0), "already listed entries stay as they were");
+    assert!(r.notes.has_tag(&hidden, BLACKLIST));
+    assert!(r.notes.has_tag(&high, BLACKLIST), "a new battle may mark the one taken off in the last one again");
 }
 
-/// 小本本 → 自定义黑名单: local battle records are listed, a battle opens its players, and 拉黑 / 移出 work by hand.
-/// Its card is folded, switched and closed through the page's own hit areas, not only through handlers.
+/// 小本本 → 自动标记: local battle records are listed, a battle opens its players, and 标记 / 已标记 put the ordinary
+/// 黑名单 tag on or off by hand. Its card is folded, switched and closed through the page's own hit areas.
 #[test]
-fn custom_blacklist_takes_players_from_local_battle_records_by_hand() {
+fn auto_mark_takes_the_blacklist_tag_on_and_off_from_local_battle_records() {
+    use radar_core::notes::{BLACKLIST, FROM_GAME};
     let (_tell, news) = channel();
     let mut r = Radar::bare(0, Box::new(Flat), news, None, Saved::default());
     let got = answer();
@@ -3521,22 +3539,21 @@ fn custom_blacklist_takes_players_from_local_battle_records_by_hand() {
         let id = p.account_id.clone().unwrap();
         (id.clone(), id.parse::<u64>().unwrap(), p.name.clone())
     };
-    assert!(r.at(Hit::BlEnabled).is_some(), "the card is on 小本本");
-    r.press(Hit::BlEnabled); // off by default: turn the feature on first
-    assert!(r.blacklist.enabled && r.at(Hit::BlLocal).is_some());
+    assert!(r.at(Hit::BlEnabled).is_some() && r.at(Hit::BlThreshold).is_some(), "the auto-mark card is on 小本本");
     r.press(Hit::BlLocal);
     assert_eq!(r.bl_show, 5);
     assert!(r.at(Hit::BlBattle(0)).is_some());
     r.press(Hit::BlBattle(0));
     let first_id = r.history.as_ref().unwrap()[0].id.clone();
     assert_eq!(r.bl_pick.as_deref(), Some(first_id.as_str()));
-    assert!(r.at(Hit::BlAdd(id64)).is_some(), "the opened battle lists a 拉黑 button for its players");
+    assert!(r.at(Hit::BlAdd(id64)).is_some(), "the opened battle lists a 标记 button for its players");
     r.press(Hit::BlAdd(id64));
-    let e = r.blacklist.get(&id).expect("put on by hand");
-    assert_eq!((e.name.as_str(), e.source, e.rating), (name.as_str(), radar_core::blacklist::Source::Manual, None));
+    assert!(r.notes.has_tag(&id, BLACKLIST), "the pick is the ordinary 黑名单 tag in notes");
+    assert_eq!(r.notes.get(&id).unwrap().name, name);
+    assert!(!r.notes.has_hidden(&id, FROM_GAME), "picking by hand is not a game import");
     assert!(r.at(Hit::BlRemove(id64)).is_some() && r.at(Hit::BlAdd(id64)).is_none());
     r.press(Hit::BlRemove(id64));
-    assert!(r.blacklist.get(&id).is_none());
+    assert!(!r.notes.has_tag(&id, BLACKLIST));
     assert!(r.at(Hit::BlAdd(id64)).is_some());
 
     // fold: the header's switch remains, the body's buttons do not
@@ -3545,12 +3562,12 @@ fn custom_blacklist_takes_players_from_local_battle_records_by_hand() {
     r.press(Hit::BlFold);
     assert!(r.bl_open && r.at(Hit::BlLocal).is_some());
 
-    // off: the picker button and the list are gone; on again: they come back with the list kept
+    // the auto switch only governs automatic marking: the picker and a tag put on by hand stay when it is off
     r.press(Hit::BlAdd(id64));
     r.press(Hit::BlEnabled);
-    assert!(!r.blacklist.enabled && r.at(Hit::BlLocal).is_none() && r.blacklist.get(&id).is_some());
+    assert!(r.notes.auto_mark.enabled && r.at(Hit::BlLocal).is_some());
     r.press(Hit::BlEnabled);
-    assert!(r.at(Hit::BlLocal).is_some() && r.blacklist.get(&id).is_some());
+    assert!(!r.notes.auto_mark.enabled && r.at(Hit::BlLocal).is_some() && r.notes.has_tag(&id, BLACKLIST));
 
     // close the picker: no battle rows, and the button opens it again
     r.press(Hit::BlLocal);

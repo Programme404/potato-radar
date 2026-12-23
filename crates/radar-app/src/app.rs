@@ -10,7 +10,6 @@ use crate::update::{self, Release};
 use crate::view::{self, Ask, Bar, BookSec, Day, FeedbackStatus, FeedbackView, Fx, GameRow, Got, Hit, HotkeyBind, Id, Lang, Layout, Lists, MINI, Mode, Prefs, Style, Tab, Toggle, Update, View};
 use radar_core::game::{self, Found, Source};
 use radar_core::contacts;
-use radar_core::blacklist::{self, Blacklist};
 use radar_core::notes::{self, Notes, Place};
 use kit::scene::{Rect, Scene, TextMeasure};
 use kit::scroll::Scroll;
@@ -330,17 +329,16 @@ pub struct Radar {
     found_targets: Vec<String>,
     found_from: ImportFrom,
     mod_at: String,
-    /// 自定义黑名单: the user's own list (apart from 小本本's tags and the game's blacklist), its switch and level.
-    blacklist: Blacklist,
-    /// Accounts the automatic rule has already looked at in the live battle, and those the user took off it in
-    /// this battle: neither is put back by the next stats update. Cleared when a new battle comes in.
+    /// Accounts 自动标记 has already looked at in the live battle, and those the user took the 黑名单 tag off in this
+    /// battle: neither gets it again by the next stats update. Cleared when a new battle comes in.
     bl_seen: std::collections::BTreeSet<String>,
     bl_dropped: std::collections::BTreeSet<String>,
-    /// 小本本 → 自定义黑名单: its card unfolded, the local battle opened in its picker (by history id), and how
-    /// many of the local battles are listed (0 = picker closed).
+    /// 小本本 → 自动标记「黑名单」: its card unfolded, the local battle opened in its picker (by history id), how
+    /// many of the local battles are listed (0 = picker closed), and why the last line typed was not taken.
     bl_open: bool,
     bl_pick: Option<String>,
     bl_show: usize,
+    bl_error: String,
     /// 帮助和反馈: feedback card state, draft text, remaining today quota, live edit sync, sequence guard.
     feedback_open: bool,
     feedback_draft: String,
@@ -436,7 +434,6 @@ impl Radar {
         radar.chosen_account = chosen_account;
         radar.own = own;
         radar.notes = Notes::read(&radar_core::data::dir()).unwrap_or_default();
-        radar.blacklist = Blacklist::read(&radar_core::data::dir()).unwrap_or_default();
         // the layout from layout.json; the first start with it writes one from what ui.json had
         if Layout::read().is_none() {
             radar.write_layout();
@@ -796,12 +793,12 @@ impl Radar {
             found_targets: Vec::new(),
             found_from: ImportFrom::Contacts,
             mod_at: String::new(),
-            blacklist: Blacklist::default(),
             bl_seen: Default::default(),
             bl_dropped: Default::default(),
             bl_open: true,
             bl_pick: None,
             bl_show: 0,
+            bl_error: String::new(),
             feedback_open: false,
             feedback_draft: String::new(),
             feedback_before_edit: None,
@@ -1837,26 +1834,16 @@ impl Radar {
                 self.reset_bar_hint();
             }
             Hit::BlEnabled => {
-                let on = !self.blacklist.enabled;
-                self.blacklist_edit(|list, _| list.enabled = on);
+                let on = !self.notes.auto_mark.enabled;
+                self.note("", "", |n, _| n.auto_mark.enabled = on);
                 if on {
                     // newly switched on: the rule reads the roster on show now, too
                     self.bl_seen.clear();
-                    self.auto_blacklist();
+                    self.auto_mark();
                 }
                 self.reset_bar_hint();
             }
-            Hit::BlBelow(level) if (1..=blacklist::LEVELS).contains(&level) => {
-                if self.blacklist.below != level {
-                    self.blacklist_edit(|list, _| list.below = level);
-                    if self.blacklist.enabled {
-                        // the new level applies to the battle on show now
-                        self.bl_seen.clear();
-                        self.auto_blacklist();
-                    }
-                }
-            }
-            Hit::BlBelow(_) => {}
+            Hit::BlThreshold => self.type_threshold(),
             Hit::BlFold => {
                 self.bl_open = !self.bl_open;
                 self.reset_bar_hint();
@@ -2151,7 +2138,9 @@ impl Radar {
         let t = |s: &str| crate::lang::t(s).into_owned();
         match contacts::read(&game) {
             Some(c) if c.how == "hub" => {
-                let groups = c.groups(&t("好友"), &t("黑名单"));
+                // the game's black list goes into the built-in 黑名单 tag (whatever the window's language): the
+                // automatic marks and manual picks put the same tag on, so all of them are one group
+                let groups = c.groups(&t("好友"), notes::BLACKLIST);
                 let read = !groups.is_empty();
                 self.found(groups);
                 // read into memory first, then the mod out of the game (主播模式 on: kept for it). An empty list is
@@ -2242,7 +2231,18 @@ impl Radar {
             return;
         }
         let mut changed = 0;
-        self.note("", "", |n, now| changed = n.import(&groups, now));
+        // people the game's own contact list put into 黑名单 carry the hidden source tag, for filtering them out later
+        let from_game: Vec<String> = if self.found_from == ImportFrom::Contacts {
+            groups.iter().filter(|g| g.tag == notes::BLACKLIST).flat_map(|g| g.people.iter().map(|p| p.0.clone())).collect()
+        } else {
+            Vec::new()
+        };
+        self.note("", "", |n, now| {
+            changed = n.import(&groups, now);
+            for account in &from_game {
+                n.hide(account, notes::FROM_GAME);
+            }
+        });
         let each: Vec<String> = groups
             .iter()
             .map(|g| {
@@ -2284,35 +2284,11 @@ impl Radar {
         }
     }
 
-    /// 自定义黑名单: `f` on the list as the file has it now (`blacklist.json`), then written back; tests keep it
-    /// in memory. A file that cannot be read is left as it is.
-    fn blacklist_edit(&mut self, f: impl FnOnce(&mut Blacklist, u64)) {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        if self.post.is_none() {
-            f(&mut self.blacklist, now);
-            self.bump_scene();
-            return;
-        }
-        let dir = radar_core::data::dir();
-        let _lock = Blacklist::lock(&dir).inspect_err(|e| eprintln!("custom blacklist not locked: {e}"));
-        match Blacklist::read(&dir) {
-            Ok(mut list) => {
-                f(&mut list, now);
-                if let Err(e) = list.write(&dir) {
-                    eprintln!("custom blacklist not written: {e}");
-                }
-                self.blacklist = list;
-                self.bump_scene();
-            }
-            Err(e) => eprintln!("custom blacklist unreadable, left unchanged: {e}"),
-        }
-    }
-
-    /// Reads the live battle's roster for the automatic rule: everyone not looked at yet in this battle, not taken
-    /// off by hand in it, with a 评分 (hidden or not-read rows are left alone). `Blacklist::auto` checks the switch
-    /// and the level. Writes only when someone new is added.
-    fn auto_blacklist(&mut self) {
-        if !self.blacklist.enabled {
+    /// 自动标记「黑名单」: reads the live battle's roster and puts the 黑名单 tag on players whose 评分 is under the
+    /// line while the rule is on. `bl_seen`/`bl_dropped` are per battle (see the fields). Writes only when it marks
+    /// someone. Hidden stats, bots, the user and rows without a 评分 are left alone.
+    fn auto_mark(&mut self) {
+        if !self.notes.auto_mark.enabled {
             return;
         }
         let Some(b) = self.live.battle.as_ref() else { return };
@@ -2336,18 +2312,60 @@ impl Radar {
             return;
         }
         self.bl_seen.extend(decided);
-        let cut = self.blacklist.threshold();
-        let adds = cut.is_some_and(|cut| {
-            candidates.iter().any(|(account, _, rating)| rating.is_some_and(|r| r.is_finite() && r < cut && self.blacklist.get(account).is_none()))
-        });
-        if adds {
-            self.blacklist_edit(|list, now| {
-                list.auto(&candidates, now);
-            });
+        let adds: Vec<(String, String)> = candidates
+            .iter()
+            .filter(|(account, _, rating)| self.notes.auto_mark.marks(*rating) && !self.notes.has_tag(account, notes::BLACKLIST))
+            .map(|(account, name, _)| (account.clone(), name.clone()))
+            .collect();
+        if adds.is_empty() {
+            return;
         }
+        self.note("", "", |n, now| {
+            for (account, name) in &adds {
+                n.make(account, name, notes::BLACKLIST, now);
+            }
+        });
     }
 
-    /// Puts a player of a local battle (or of the battle on show) on 自定义黑名单 by hand.
+    /// 自动标记's line: the number typed in the box (`Typed::Threshold`), taken as an ordinary non-negative 评分 when
+    /// it is a number from 0 to 9999. A new line checks the battle on show at once when the rule is on.
+    fn set_auto_mark_below(&mut self, typed: &str) {
+        let value = typed.trim().replace(',', "").parse::<f64>().ok().filter(|v| v.is_finite() && (0.0..=9999.0).contains(v));
+        let Some(value) = value else {
+            self.bl_error = crate::lang::t("请输入 0–9999 的数字").into_owned();
+            self.bump_scene();
+            self.reset_bar_hint();
+            return;
+        };
+        self.bl_error.clear();
+        self.note("", "", |n, _| n.auto_mark.below = value);
+        if self.notes.auto_mark.enabled {
+            // the new line applies to the battle on show now
+            self.bl_seen.clear();
+            self.auto_mark();
+        }
+        self.reset_bar_hint();
+    }
+
+    /// The one-line box over the rating line in 自动标记「黑名单」: on its own thread, as the note boxes are; what is
+    /// typed comes back as `News::Noted(Typed::Threshold)`. One box at a time (they share `noting` and `note_hwnd`).
+    fn type_threshold(&mut self) {
+        let Some((post, waker)) = self.post.clone() else { return };
+        let Some(mut at) = self.hits.borrow().iter().find(|h| h.1 == Hit::BlThreshold).map(|h| h.0) else { return };
+        if self.noting.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        (at.y, at.w, at.h) = (at.y - 2.0, at.w.max(160.0), at.h + 4.0);
+        let text = self.notes.auto_mark.below.to_string();
+        input::arm_multiline(&self.note_hwnd);
+        let (owner, scale, noting, hwnd_slot) = (dialog::owner(), self.view.scale.max(0.5), self.noting.clone(), self.note_hwnd.clone());
+        std::thread::spawn(move || {
+            let got = input::ask(owner, at, scale, &text, 10, hwnd_slot);
+            finish_note(&post, || waker.wake(), &noting, String::new(), String::new(), Typed::Threshold, &text, got);
+        });
+    }
+
+    /// Puts the 黑名单 tag on a player found in a local battle (or in the battle on show) by hand.
     fn bl_add(&mut self, id: u64) {
         let account = id.to_string();
         let found = self
@@ -2361,16 +2379,17 @@ impl Radar {
             .map(|p| p.name.clone());
         let Some(name) = found else { return };
         self.bl_dropped.remove(&account);
-        self.blacklist_edit(|list, now| {
-            list.add(&account, &name, blacklist::Source::Manual, None, now);
+        self.note("", "", |n, now| {
+            n.make(&account, &name, notes::BLACKLIST, now);
         });
     }
 
-    /// Takes a player off 自定义黑名单; the automatic rule in the live battle leaves him off for the rest of it.
+    /// Takes the 黑名单 tag off a player (the picker's 已标记 button); 自动标记 leaves him alone for the rest of the
+    /// battle on show so the next stats update does not put it back.
     fn bl_remove(&mut self, id: u64) {
         let account = id.to_string();
-        self.blacklist_edit(|list, _| {
-            list.remove(&account);
+        self.note("", "", |n, now| {
+            n.toggle(&account, "", notes::BLACKLIST, now);
         });
         if self.live.battle.as_ref().is_some_and(|b| b.everyone().any(|p| p.account_id.as_deref() == Some(account.as_str()))) {
             self.bl_dropped.insert(account);
@@ -2631,7 +2650,7 @@ impl Radar {
             remaining: self.feedback_remaining,
             status: &self.feedback_status,
         });
-        Lists { history: self.history.as_deref(), recent: self.recent.as_ref(), hist_days: (!self.hist_days.is_empty()).then_some(self.hist_days.as_slice()), me, account, games: &self.game_rows, game: self.in_use(), game_pick: &self.game_pick, backup: [&self.backup[0], &self.backup[1]], release: self.release.as_ref().map(|r| &r.1), playback: self.playback.as_ref().filter(|_| self.opened.as_ref().is_some_and(|o| o.0 == REPLAY)), replay: &self.replay, notes: Some(&self.notes), contacts: &self.contacts, watchlist: &self.watchlist, found: &self.found, found_targets: &self.found_targets, mod_at: &self.mod_at, friends: self.friends.0.filter(|l| self.view.prefs.streamer || *l == radar_core::streamer::Link::Unsupported), mod_in: self.mod_in, drop_failed: self.drop_failed, book_open: &self.book_open, book: self.book.as_ref(), drop_tag: self.drop_tag.as_deref(), blacklist: Some(&self.blacklist), bl_open: self.bl_open, bl_pick: self.bl_pick.as_deref(), bl_show: self.bl_show, from_github: self.release.as_ref().is_some_and(|r| r.0.first() == Some(&0)), running: None, feedback }
+        Lists { history: self.history.as_deref(), recent: self.recent.as_ref(), hist_days: (!self.hist_days.is_empty()).then_some(self.hist_days.as_slice()), me, account, games: &self.game_rows, game: self.in_use(), game_pick: &self.game_pick, backup: [&self.backup[0], &self.backup[1]], release: self.release.as_ref().map(|r| &r.1), playback: self.playback.as_ref().filter(|_| self.opened.as_ref().is_some_and(|o| o.0 == REPLAY)), replay: &self.replay, notes: Some(&self.notes), contacts: &self.contacts, watchlist: &self.watchlist, found: &self.found, found_targets: &self.found_targets, mod_at: &self.mod_at, friends: self.friends.0.filter(|l| self.view.prefs.streamer || *l == radar_core::streamer::Link::Unsupported), mod_in: self.mod_in, drop_failed: self.drop_failed, book_open: &self.book_open, book: self.book.as_ref(), drop_tag: self.drop_tag.as_deref(), bl_open: self.bl_open, bl_pick: self.bl_pick.as_deref(), bl_show: self.bl_show, bl_error: &self.bl_error, from_github: self.release.as_ref().is_some_and(|r| r.0.first() == Some(&0)), running: None, feedback }
     }
 
     fn cycle_account(&mut self) {
@@ -2871,7 +2890,7 @@ impl App for Radar {
                     // last battle may be considered again
                     self.bl_seen.clear();
                     self.bl_dropped.clear();
-                    self.auto_blacklist();
+                    self.auto_mark();
                     if self.saved.mini {
                         (self.opened, self.playback) = (None, None);
                     }
@@ -2885,7 +2904,7 @@ impl App for Radar {
                     }
                     self.live.battle = Some(b);
                     self.sevens_in();
-                    self.auto_blacklist();
+                    self.auto_mark();
                 }
                 News::Joint(starts, j) => {
                     if starts != self.live_starts() {
@@ -2989,9 +3008,6 @@ impl App for Radar {
                         self.notes = notes;
                         self.prune_book();
                     }
-                    if let (true, Ok(list)) = (import, Blacklist::read(&radar_core::data::dir())) {
-                        self.blacklist = list;
-                    }
                     if settings {
                         self.adopt_settings();
                     }
@@ -3073,12 +3089,14 @@ impl App for Radar {
                             self.reset_bar_hint();
                             self.bump_scene();
                         }
+                    } else if let Typed::Threshold = what {
+                        self.set_auto_mark_below(&typed);
                     } else {
                         self.note(&account, &name, |n, now| match what {
                             Typed::Tag => n.make(&account, &name, &typed, now),
                             Typed::Add(place) => n.add(&account, &name, &typed, &place, now),
                             Typed::Edit(i) => n.edit(&account, &name, i, &typed, now),
-                            Typed::MapTag(_) => unreachable!(),
+                            Typed::MapTag(_) | Typed::Threshold => unreachable!(),
                         });
                     }
                 }

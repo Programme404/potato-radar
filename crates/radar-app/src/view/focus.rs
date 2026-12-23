@@ -19,7 +19,7 @@ pub(super) fn battle(pen: &mut Pen, m: &Model, b: &Battle, d: &Lists, v: &View, 
         y = alerts(pen, f, b, v, y);
     }
     match (v.tab, m.weighed()) {
-        (Tab::Roster, _) => return roster::roster(pen, m, b, d.notes, d.blacklist, v, y + 12.0),
+        (Tab::Roster, _) => return roster::roster(pen, m, b, d.notes, v, y + 12.0),
         (Tab::Numbers, _) | (_, None) if b.waits("stats") => return note(pen, y, "查水表中", true),
         (Tab::Numbers, _) => return numbers(pen, m, b, y + 12.0, v.prefs.new_win_model),
         (Tab::Focus, Some(f)) => {

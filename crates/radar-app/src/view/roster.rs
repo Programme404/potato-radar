@@ -99,7 +99,7 @@ fn pull(m: &Model, p: &Player) -> Option<f64> {
 }
 
 /// 阵容: both teams, ours on the left (or stacked Allies above Enemies when `is_compact`). Returns the bottom.
-pub(super) fn roster(pen: &mut Pen, m: &Model, b: &Battle, notes: Option<&Notes>, list: Option<&radar_core::blacklist::Blacklist>, v: &View, top: f32) -> f32 {
+pub(super) fn roster(pen: &mut Pen, m: &Model, b: &Battle, notes: Option<&Notes>, v: &View, top: f32) -> f32 {
     let (left, right) = (pen.pane.0 + 10.0, pen.pane.1 - 10.0);
     let stacked = is_compact(v.size);
     let live = !m.did.is_empty();
@@ -120,7 +120,7 @@ pub(super) fn roster(pen: &mut Pen, m: &Model, b: &Battle, notes: Option<&Notes>
             y += if roomy { 28.0 + 32.0 } else { 28.0 };
             pen.fill(left, y, col_w, 1.0, 0.0, Color::hex(0xd9dde1, 1.0));
             y += 1.0;
-            y = column(pen, m, b, v, notes, list, &team.players, &divisions(m, &team.players, enemy), c, y);
+            y = column(pen, m, b, v, notes, &team.players, &divisions(m, &team.players, enemy), c, y);
         }
         let bottom = y + 10.0;
         pen.grow(card, bottom - top);
@@ -140,7 +140,7 @@ pub(super) fn roster(pen: &mut Pen, m: &Model, b: &Battle, notes: Option<&Notes>
     for (enemy, team) in [(false, &b.allies), (true, &b.enemies)] {
         let x = if enemy { left + half + 20.0 } else { left };
         let c = Column { x, w: half, enemy, mirror: enemy, roomy, live, ranked };
-        bottom = bottom.max(column(pen, m, b, v, notes, list, &team.players, &divisions(m, &team.players, enemy), c, y));
+        bottom = bottom.max(column(pen, m, b, v, notes, &team.players, &divisions(m, &team.players, enemy), c, y));
     }
     // the centre line between the teams, under the heads
     pen.fill(left + half + 10.0, y, 1.0, bottom - y, 0.0, LINE);
@@ -252,7 +252,7 @@ fn head(pen: &mut Pen, team: &Team, c: Column, figs: [Option<Fig>; Fig::MOST], y
 /// One team: its divisions first, together (user, 2026-12-16: "组队的放在一起，一起染色"), then the solo players
 /// by class; or, apart, everyone by class. Returns the bottom.
 #[allow(clippy::too_many_arguments)]
-fn column(pen: &mut Pen, m: &Model, b: &Battle, v: &View, notes: Option<&Notes>, list: Option<&radar_core::blacklist::Blacklist>, players: &[Player], divs: &[Division], c: Column, top: f32) -> f32 {
+fn column(pen: &mut Pen, m: &Model, b: &Battle, v: &View, notes: Option<&Notes>, players: &[Player], divs: &[Division], c: Column, top: f32) -> f32 {
     let mut y = top;
     // apart: divisions where their classes put them, each marked by a numbered chip (`Prefs::together`)
     let apart = !v.prefs.together();
@@ -261,8 +261,7 @@ fn column(pen: &mut Pen, m: &Model, b: &Battle, v: &View, notes: Option<&Notes>,
         let at = Column { x, w, ..c };
         // apart: a division's members where their classes put them, a chip numbered as the division is listed
         let chip = divs.iter().enumerate().find(|(_, d)| apart && d.members.contains(&i)).map(|(k, d)| (k + 1, pull_color(d), d.kind));
-        let listed = list.is_some_and(|bl| bl.active(players[i].account_id.as_deref().unwrap_or("")));
-        let mut y = seat(pen, m, v, note_of(notes, &players[i]), listed, &players[i], i, at, core, chip, y);
+        let mut y = seat(pen, m, v, note_of(notes, &players[i]), &players[i], i, at, core, chip, y);
         if v.open == Some((c.enemy, i)) {
             let start_y = y + 2.0;
             let t = anim::ease_at(&anim::DRAWER_OPEN, v.fx.roster_open, anim::DRAWER_OPEN_D);
@@ -567,11 +566,11 @@ fn key(m: &Model, p: &Player, core: bool, noted: bool) -> bool {
 /// is mirrored, the figures are not. In the 自定义 roster a player who is not `key` gets one line: tier, ship, name and
 /// the centre figure. `chip`: divisions apart, his division's number, colour and kind. Returns the bottom.
 #[allow(clippy::too_many_arguments)]
-fn seat(pen: &mut Pen, m: &Model, v: &View, note: Option<&Note>, listed: bool, p: &Player, i: usize, c: Column, core: bool, chip: Option<(usize, Color, Option<&'static str>)>, top: f32) -> f32 {
+fn seat(pen: &mut Pen, m: &Model, v: &View, note: Option<&Note>, p: &Player, i: usize, c: Column, core: bool, chip: Option<(usize, Color, Option<&'static str>)>, top: f32) -> f32 {
     let did = did(m, p);
     let dead = matches!(weight(m, p), Some(None)) || did.is_some_and(|d| d.sunk.is_some());
     let or_dead = |color| if dead { DEAD } else { color };
-    let short = !v.prefs.ape && !key(m, p, core, note.is_some() || listed);
+    let short = !v.prefs.ape && !key(m, p, core, note.is_some());
     let h = if short { SHORT } else { ROW };
     let cell = Rect::new(c.x, top, c.w, h);
     if v.hover == Some(Hit::Player(c.enemy, i)) || v.open == Some((c.enemy, i)) {
@@ -622,10 +621,6 @@ fn seat(pen: &mut Pen, m: &Model, v: &View, note: Option<&Note>, listed: bool, p
     let (mut marked, mut moved) = (0.0, 0.0);
     let (mut marks, mut later) = (Vec::new(), Vec::new());
     let mut all = tags(m, p, core, alone(m, p));
-    // 自定义黑名单's own mark, ahead of the ratings' tags: the user put him there
-    if listed {
-        all.insert(0, ("已拉黑", THEM, ""));
-    }
     // 海猴式 has no line naming the division: its kind goes with the marks, but for a plain one
     if !short && let Some((_, color, Some(kind @ ("大佬车" | "玩具车")))) = chip {
         all.push((kind, color, "division"));
@@ -651,9 +646,7 @@ fn seat(pen: &mut Pen, m: &Model, v: &View, note: Option<&Note>, listed: bool, p
         let r = Rect::new(if c.mirror { c.place(at + w) } else { c.place(at) }, ty, w, 15.0);
         pen.fill(r.x, r.y, r.w, r.h, 3.0, or_dead(if text == "核心" { INK } else { color }));
         pen.text(text, r.x + r.w / 2.0, r.y + base(15.0, 11.0), Align::Center, (11.0, 600, WHITE));
-        if !tip.is_empty() {
-            pen.tip(r, tip);
-        }
+        pen.tip(r, tip);
         at + w + 5.0
     };
     let mut at = from + pen.width(&ship, ink) + 5.0;
@@ -1283,13 +1276,15 @@ fn note_of<'a>(notes: Option<&'a Notes>, p: &Player) -> Option<&'a Note> {
     notes?.get(p.account_id.as_deref()?)
 }
 
-/// 小本本's sticker: his first tag (and how many more), or 本本 n for lines alone, on the outer top corner of the tier
+/// 小本本's sticker: his first tag (and how many more) — the 黑名单 tag first when he has it, the mark of that group —
+/// or 本本 n for lines alone, on the outer top corner of the tier
 /// slot, floating over the edge of the row and outside its layout (user, 2026-12-17: "默认挂在等级两侧上浮动，不需要遵循框架").
 /// Its tip has his tags and newest three lines.
 /// shortcut: the tip goes through `lang::t` as every tip does, so outside Chinese a note can lose a phrase to the
 /// table; give `Words` a kind that is drawn as it is if that is seen.
 fn sticker(pen: &mut Pen, n: &Note, slot: Rect, enemy: bool) {
-    let mut text = n.tags.first().map_or_else(|| format!("{} {}", crate::lang::t("本本"), n.lines.len()), |t| notebook::tag_text(t));
+    let first = n.tags.iter().find(|t| *t == radar_core::notes::BLACKLIST).or(n.tags.first());
+    let mut text = first.map_or_else(|| format!("{} {}", crate::lang::t("本本"), n.lines.len()), |t| notebook::tag_text(t));
     if n.tags.len() > 1 {
         text += &format!("+{}", n.tags.len() - 1);
     }

@@ -1,5 +1,7 @@
 //! The window edits it (read, change, write back, so an import in between is kept); 导入数据 merges a backup's in;
-//! 导入好友分组 puts the game's contact groups on as tags.
+//! 导入好友分组 puts the game's contact groups on as tags. The 黑名单 tag is the one blacklist group (game import,
+//! manual picks and 自动标记 all use it); 自动标记's switch and rating line live here too, and `hidden_tags` keeps
+//! where a tag came from without showing it.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
@@ -7,10 +9,35 @@ use std::path::Path;
 
 pub const FILE: &str = "notes.json";
 /// Offered to every player before the user's own (user, 2026-12-17; "骂人的词不用"; "默认标签再加上脏车，白字").
-pub const QUICK: [&str; 8] = ["大佬", "好队友", "海猴", "演员", "坑", "挂机", "脏车", "白字"];
+pub const QUICK: [&str; 9] = ["大佬", "好队友", "海猴", "演员", "坑", "挂机", "脏车", "白字", "黑名单"];
+/// The tag group of blacklisted players: game import, manual picks and 自动标记 all put this same tag on them.
+pub const BLACKLIST: &str = "黑名单";
+/// The hidden tag on a person whose 黑名单 tag came from the game's contact list (so the imports can be filtered
+/// out later); never drawn as a chip, a sticker or counted as a tag.
+pub const FROM_GAME: &str = "from_game";
 /// Characters of a line, and of a tag the user makes.
 pub const TEXT_MAX: usize = 100;
 pub const TAG_MAX: usize = 8;
+
+/// 自动标记: reading a battle puts the 黑名单 tag on every player whose 评分 is under `below` (strictly).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct AutoMark {
+    pub enabled: bool,
+    /// 评分 below this line; 750 by default (the bottom PR band's start).
+    pub below: f64,
+}
+impl Default for AutoMark {
+    fn default() -> Self {
+        Self { enabled: false, below: 750.0 }
+    }
+}
+impl AutoMark {
+    /// Whether `rating` is low enough to be put into 黑名单 while the rule is switched on.
+    pub fn marks(&self, rating: Option<f64>) -> bool {
+        self.enabled && rating.is_some_and(|r| r.is_finite() && r < self.below)
+    }
+}
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
 #[serde(default)]
@@ -21,6 +48,8 @@ pub struct Notes {
     pub people: BTreeMap<String, Note>,
     /// The tags the user has made (and the game's groups imported), offered after `QUICK`.
     pub custom: Vec<String>,
+    /// 自动标记's switch and line: kept in the same file so 小本本 and its tags are one thing.
+    pub auto_mark: AutoMark,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
@@ -29,6 +58,9 @@ pub struct Note {
     /// The name he had when last noted, for a person reading the file and for 小本本's list.
     pub name: String,
     pub tags: Vec<String>,
+    /// Hidden tags: where a tag came from (`FROM_GAME`): kept for filtering, never offered or drawn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_tags: Vec<String>,
     /// Newest first.
     pub lines: Vec<Line>,
     /// The one line of text before 小本本 (2026-12-17): read, made the first line, never written again.
@@ -107,6 +139,31 @@ impl Notes {
         self.people.get(account)
     }
 
+    /// Whether the visible `tag` is ticked on him.
+    pub fn has_tag(&self, account: &str, tag: &str) -> bool {
+        self.get(account).is_some_and(|n| n.tags.iter().any(|t| t == tag))
+    }
+
+    /// Puts hidden tag `tag` on someone already here, without touching his visible tags or order. A hidden tag on
+    /// its own never keeps someone in 小本本. Returns whether it was new.
+    pub fn hide(&mut self, account: &str, tag: &str) -> bool {
+        let Some(n) = self.people.get_mut(account) else { return false };
+        if n.hidden_tags.iter().any(|h| h == tag) {
+            return false;
+        }
+        n.hidden_tags.push(tag.into());
+        true
+    }
+
+    pub fn has_hidden(&self, account: &str, tag: &str) -> bool {
+        self.get(account).is_some_and(|n| n.hidden_tags.iter().any(|h| h == tag))
+    }
+
+    /// Everyone with hidden tag `tag`, for filtering (account order).
+    pub fn with_hidden(&self, tag: &str) -> Vec<(&str, &Note)> {
+        self.people.iter().filter(|(_, n)| n.hidden_tags.iter().any(|h| h == tag)).map(|(a, n)| (a.as_str(), n)).collect()
+    }
+
     /// Everyone noted, the last changed first: 小本本's list.
     pub fn recent(&self) -> Vec<(&str, &Note)> {
         let mut all: Vec<_> = self.people.iter().map(|(a, n)| (a.as_str(), n)).collect();
@@ -133,7 +190,13 @@ impl Notes {
     /// Puts `tag` on him, or takes it off.
     pub fn toggle(&mut self, account: &str, name: &str, tag: &str, now: u64) {
         self.change(account, name, now, |n| match n.tags.iter().position(|t| t == tag) {
-            Some(i) => drop(n.tags.remove(i)),
+            Some(i) => {
+                drop(n.tags.remove(i));
+                // the game-import mark belongs to the 黑名单 tag only: taking the tag off takes the mark off
+                if tag == BLACKLIST {
+                    n.hidden_tags.retain(|h| h != FROM_GAME);
+                }
+            }
             None => n.tags.push(tag.into()),
         });
     }
@@ -207,6 +270,9 @@ impl Notes {
         self.people.retain(|_, n| {
             let before = n.tags.len();
             n.tags.retain(|t| t != tag);
+            if tag == BLACKLIST {
+                n.hidden_tags.retain(|h| h != FROM_GAME);
+            }
             let had = n.tags.len() < before;
             if had {
                 lost += 1;
@@ -268,6 +334,11 @@ impl Notes {
             for tag in their.tags {
                 if !mine.tags.contains(&tag) {
                     mine.tags.push(tag);
+                }
+            }
+            for hidden in their.hidden_tags {
+                if !mine.hidden_tags.contains(&hidden) {
+                    mine.hidden_tags.push(hidden);
                 }
             }
             for line in their.lines {
@@ -462,7 +533,7 @@ mod tests {
         assert_eq!(n.import(&groups, 5), 3);
         assert_eq!(n.get("1").unwrap().tags, ["大佬", "好友"]);
         assert_eq!(n.get("3").map(|x| (x.tags.clone(), x.name.as_str())), Some((vec!["黑名单".into()], "c")));
-        assert_eq!(n.custom, ["好友", "黑名单"]);
+        assert_eq!(n.custom, ["好友"], "黑名单 is built in now: one group with what is marked here");
         assert_eq!(n.import(&groups, 6), 0);
         // put on before the mod knew the names: a later import names them, and nobody's name is emptied
         let nameless = [Group { tag: "好友".into(), people: vec![("4".into(), String::new())] }];
@@ -518,7 +589,7 @@ mod tests {
         assert_eq!(n.recent().iter().map(|r| r.0).collect::<Vec<_>>(), ["3", "2"]);
         assert!(!n.custom.iter().any(|t| t == "黑名单"));
         assert!(n.custom.iter().any(|t| t == "自定义组"));
-        assert_eq!(QUICK.len(), 8);
+        assert_eq!(QUICK.len(), 9);
     }
 
     #[cfg(windows)]
@@ -587,5 +658,68 @@ mod tests {
         assert_eq!(parse_aperadar_watchlist(br#"{"people":{},"custom":[]}"#, "正面", "负面", "外挂/脚本").unwrap_err().kind(), ErrorKind::InvalidData);
         assert_eq!(parse_aperadar_watchlist(br#"{"foo":{}}"#, "正面", "负面", "外挂/脚本").unwrap_err().kind(), ErrorKind::InvalidData);
         assert_eq!(parse_aperadar_watchlist(b"{broken", "正面", "负面", "外挂/脚本").unwrap_err().kind(), ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn auto_mark_is_off_by_default_and_starts_at_750() {
+        let n = Notes::default();
+        assert!(!n.auto_mark.enabled);
+        assert_eq!(n.auto_mark.below, 750.0);
+        assert!(!n.auto_mark.marks(Some(100.0)), "off: nothing is marked");
+        let old = Notes::parse(br#"{"people":{},"custom":[]}"#).unwrap();
+        assert_eq!(old.auto_mark, AutoMark::default());
+        let mut n = Notes::default();
+        n.auto_mark = AutoMark { enabled: true, below: 900.5 };
+        assert!(n.auto_mark.marks(Some(900.4)) && !n.auto_mark.marks(Some(900.5)));
+        assert!(!n.auto_mark.marks(None) && !n.auto_mark.marks(Some(f64::NAN)));
+        let back = Notes::parse(&serde_json::to_vec(&n).unwrap()).unwrap();
+        assert_eq!(back.auto_mark, n.auto_mark);
+    }
+
+    #[test]
+    fn hidden_tags_are_not_visible_tags_and_do_not_keep_a_note() {
+        let mut n = Notes::default();
+        let groups = [Group { tag: BLACKLIST.into(), people: vec![("1".into(), "a".into()), ("2".into(), "b".into())] }];
+        assert_eq!(n.import(&groups, 1), 2);
+        assert!(!n.has_hidden("1", FROM_GAME));
+        assert!(n.hide("1", FROM_GAME) && !n.hide("1", FROM_GAME));
+        assert!(!n.hide("missing", FROM_GAME), "a hidden tag alone does not create a note");
+        assert_eq!(n.get("1").unwrap().tags, [BLACKLIST], "hidden tag is not a visible tag");
+        assert_eq!(n.with_hidden(FROM_GAME).iter().map(|r| r.0).collect::<Vec<_>>(), ["1"]);
+        assert_eq!(n.choices("1").iter().filter(|t| **t == FROM_GAME).count(), 0);
+        // the hidden mark goes with the visible blacklist tag
+        n.toggle("1", "a", BLACKLIST, 2);
+        assert!(n.get("1").is_none());
+        n.import(&groups, 3);
+        n.hide("2", FROM_GAME);
+        n.toggle("2", "b", "大佬", 4);
+        n.drop_tag(BLACKLIST);
+        assert!(n.get("2").is_some_and(|x| x.tags == ["大佬"]));
+        assert!(!n.has_hidden("2", FROM_GAME));
+        // dropping another tag leaves the hidden mark alone
+        n.toggle("2", "b", BLACKLIST, 5);
+        n.hide("2", FROM_GAME);
+        n.drop_tag("大佬");
+        assert!(n.has_hidden("2", FROM_GAME));
+        // a backup merge keeps the hidden tag
+        let mut mine = Notes::default();
+        mine.toggle("8", "h", "好队友", 1);
+        let mut theirs = mine.clone();
+        theirs.hide("8", FROM_GAME);
+        assert_eq!(mine.merge(theirs), 1);
+        assert!(mine.has_hidden("8", FROM_GAME));
+    }
+
+    #[test]
+    fn blacklist_is_a_quick_tag_shared_by_import_and_auto_marking() {
+        assert!(QUICK.contains(&BLACKLIST));
+        assert_eq!(QUICK.len(), 9);
+        let mut n = Notes::default();
+        let groups = [Group { tag: BLACKLIST.into(), people: vec![("1".into(), "a".into())] }];
+        n.import(&groups, 1);
+        assert_eq!(n.custom, Vec::<String>::new(), "黑名单 is built in, not a user tag");
+        n.hide("1", FROM_GAME);
+        assert!(n.has_tag("1", BLACKLIST) && n.has_hidden("1", FROM_GAME));
+        assert_eq!(n.recent().iter().map(|r| r.0).collect::<Vec<_>>(), ["1"]);
     }
 }
