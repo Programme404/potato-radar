@@ -5280,3 +5280,24 @@ fn the_roster_uses_the_blacklist_tag_itself_and_puts_it_first_in_the_sticker() {
     assert!(t.contains(&"黑名单+1"), "the tag group's own tag is the mark, shown first: {t:?}");
     assert!(!t.iter().any(|s| s.contains("已拉黑")), "no separate 已拉黑 mark on the roster");
 }
+
+#[test]
+fn the_fork_dev_build_notice_sits_at_the_bottom_right_of_every_tab() {
+    let said = crate::lang::fmt("开发版：未经完整测试，基于正式版 v{} 构建，可能存在未知问题", &[env!("CARGO_PKG_VERSION")]);
+    assert!(said.contains("未经完整测试") && said.contains("正式版 v0.1.16") && said.contains("可能存在未知问题"), "{said}");
+    let (w, h) = (1060.0, 720.0);
+    for tab in [Tab::Focus, Tab::Roster, Tab::Numbers, Tab::Stats, Tab::History, Tab::Settings, Tab::Notebook, Tab::Help] {
+        let p = super::page(&Model::default(), &Lists::default(), &View { tab, size: (w, h), ..view() }, &Flat);
+        let at = p.scene.items.iter().find_map(|i| match &i.kind {
+            Kind::Text { text, x, y, .. } if *text == said => Some((*x, *y)),
+            _ => None,
+        });
+        let (x, y) = at.unwrap_or_else(|| panic!("{tab:?}: the dev-build notice is not drawn: {:?}", texts(&p)));
+        assert!(x > w / 2.0 && y > h / 2.0, "{tab:?}: the notice is not in the bottom-right: {x}, {y}");
+    }
+    crate::lang::set(Lang::En);
+    let english = crate::lang::fmt("开发版：未经完整测试，基于正式版 v{} 构建，可能存在未知问题", &[env!("CARGO_PKG_VERSION")]);
+    let p = super::page(&Model::default(), &Lists::default(), &View { tab: Tab::Focus, size: (w, h), prefs: Prefs { lang: Lang::En, ..Default::default() }, ..view() }, &Flat);
+    assert!(texts(&p).iter().any(|t| *t == english) && !english.chars().any(|c| c >= '\u{2e80}'), "{english}");
+    crate::lang::set(Lang::Zh);
+}

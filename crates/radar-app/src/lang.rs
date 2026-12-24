@@ -427,6 +427,14 @@ const EXTRA: &[(&str, [&str; 3])] = &[
     ("请输入 0–9999 的数字", ["Enter a number from 0 to 9999", "0〜9999 の数字を入力してください", "請輸入 0–9999 的數字"]),
     ("请输入 0–100 的百分比", ["Enter a percentage from 0 to 100", "0〜100 のパーセントを入力してください", "請輸入 0–100 的百分比"]),
     ("全部账号", ["All accounts", "全アカウント", "全部帳號"]),
+    (
+        "开发版：未经完整测试，基于正式版 v{} 构建，可能存在未知问题",
+        [
+            "Development build: not fully tested, built on official v{}; unknown issues may exist",
+            "開発版：十分なテストは行っていません。正式版 v{} をベースにビルドしており、未知の問題が含まれる可能性があります",
+            "開發版：未經完整測試，基於正式版 v{} 構建，可能存在未知問題",
+        ],
+    ),
 ];
 
 static TABLE: LazyLock<Table> = LazyLock::new(|| {

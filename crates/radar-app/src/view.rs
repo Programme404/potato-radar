@@ -1113,6 +1113,7 @@ pub fn page(m: &Model, d: &Lists, v: &View, measure: &dyn TextMeasure) -> Page {
         pen.clip = Rect::new(0.0, 0.0, w, v.size.1);
         playback::strip(&mut pen, p, v, h);
     }
+    dev_build_notice(&mut pen, v, h);
     update::window(&mut pen, d, v);
     update::news(&mut pen, d, v);
     update::told(&mut pen, v);
@@ -1122,6 +1123,24 @@ pub fn page(m: &Model, d: &Lists, v: &View, measure: &dyn TextMeasure) -> Page {
     let wanted = PAGE_H + strip;
     let has_bar = pane.is_some();
     Page { scene: Scene { height: v.size.1, items: pen.items }, hits: pen.hits, tips: pen.tips, spinning: pen.spinning, wanted, pane, has_bar, list: pen.list, rows: pen.rows, ships: pen.ships, log: pen.log, side: side_bar, heights: pen.heights, nav_bar }
+}
+
+/// Fork builds only: a small notice at the bottom right saying this is an untested development build of the official
+/// version. It sits under the dialogs and tooltips, and takes no clicks.
+fn dev_build_notice(pen: &mut Pen, v: &View, bottom: f32) {
+    let said = crate::lang::fmt("开发版：未经完整测试，基于正式版 v{} 构建，可能存在未知问题", &[env!("CARGO_PKG_VERSION")]);
+    let ink = (12.0, 500, MUTE);
+    let room = (v.size.0 - 52.0).max(80.0);
+    let lines = wrap(&said, room - 20.0, &|s| pen.wide(s, ink));
+    let wide = lines.iter().map(|l| pen.wide(l, ink)).fold(0.0, f32::max) + 20.0;
+    let tall = 17.0 * lines.len() as f32 + 8.0;
+    let x = (v.size.0 - 26.0 - wide).max(26.0);
+    let y = (bottom - 10.0 - tall).max(4.0);
+    pen.section("dev-notice");
+    pen.fill(x, y, wide, tall, 5.0, Color::hex(0xfff3d6, 0.96));
+    for (i, line) in lines.iter().enumerate() {
+        pen.put(line, x + 10.0, y + 4.0 + 17.0 * i as f32 + base(17.0, 12.0), Align::Left, ink);
+    }
 }
 
 /// The tab bar over the right pane. A battle opened from 战绩 or 历史 has the way back at the left, and that page is
