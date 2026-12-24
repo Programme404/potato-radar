@@ -2122,6 +2122,31 @@ fn account_switch_is_shown_on_stats_and_history_only_with_multiple_accounts() {
         let p = super::page(&Model::default(), &with_acc, &View { tab, size: (840.0, 440.0), ..view() }, &Flat);
         assert!(!p.hits.iter().any(|h| h.1 == Hit::Account), "{tab:?}");
     }
+    // Several accounts with no account filter: the top bar still offers the cycle, now starting at 全部账号.
+    let mut got_all = answer();
+    got_all.answer.accounts = vec![
+        acc.clone(),
+        recent::Account { id: 676_290_577, region: "EU".into(), name: "gabaleuro".into() },
+    ];
+    got_all.answer.account = None;
+    let all = lists(&got_all, &history);
+    for tab in [Tab::Stats, Tab::History] {
+        let p = super::page(&Model::default(), &all, &View { tab, size: (840.0, 440.0), ..view() }, &Flat);
+        assert!(p.hits.iter().any(|h| h.1 == Hit::Account), "{tab:?}: the switch is there for all accounts too");
+        assert!(texts(&p).iter().any(|t| t.starts_with("全部账号")), "{tab:?}: {:?}", texts(&p));
+        if tab == Tab::Stats {
+            assert!(texts(&p).iter().any(|t| t.starts_with("全部账号 · 随机")), "{:?}", texts(&p));
+        }
+    }
+    // One account alone needs no switch, whether or not it is the (trivial) all-accounts view.
+    let mut got_one = answer();
+    got_one.answer.accounts = vec![acc.clone()];
+    got_one.answer.account = None;
+    let one = lists(&got_one, &history);
+    for tab in [Tab::Stats, Tab::History] {
+        let p = super::page(&Model::default(), &one, &View { tab, size: (840.0, 440.0), ..view() }, &Flat);
+        assert!(!p.hits.iter().any(|h| h.1 == Hit::Account), "{tab:?}: no switch with one account");
+    }
 }
 
 #[test]
@@ -3323,6 +3348,28 @@ fn history_rows_label_modes_and_filter_accounts() {
     let rows_b = history::hist_rows(&d_b);
     let ids_b: Vec<&str> = rows_b.iter().flat_map(|(_, es)| es).map(|e| e.brief.id.as_str()).collect();
     assert_eq!(ids_b, ["20261211_233000", "20261211_230000"]);
+
+    // All accounts (the default): both accounts' battles are merged newest first, and the histories stay complete.
+    let mut got_all = Got { answer: got.answer.clone(), down: got.down };
+    got_all.answer.account = None;
+    got_all.answer.battles = got.answer.battles.clone();
+    got_all.answer.battles.insert("20261211_230000".into(), got_b.answer.battles["20261211_230000"].clone());
+    let d_all = lists(&got_all, &history);
+    let rows_all = history::hist_rows(&d_all);
+    let ids_all: Vec<&str> = rows_all.iter().flat_map(|(_, es)| es).map(|e| e.brief.id.as_str()).collect();
+    assert_eq!(
+        ids_all,
+        [
+            "20261211_233000",
+            "20261211_230000",
+            "20261211_223000",
+            "20261211_220000",
+            "20261211_213000",
+            "20261211_210000",
+            "20261211_200000",
+        ]
+    );
+    assert_eq!(history::mode_segments(&d_all), [(recent::BattleMode::Pvp, 3), (recent::BattleMode::Ranked, 2), (recent::BattleMode::Clan, 1)]);
 
     // Segments and counts per account (pve excluded)
     assert_eq!(

@@ -240,9 +240,10 @@ pub struct Radar {
     news: Receiver<News>,
     /// For the threads that ask something once; None in the tests, which ask nothing.
     post: Option<(Sender<News>, Waker)>,
-    /// The follow thread asks for /recent while this is set, for `chosen_account` (>0) or the default (0).
+    /// The follow thread asks for /recent while this is set, for `chosen_account` (>0) or all accounts (0).
     want_recent: Arc<AtomicBool>,
     chosen_account: Arc<AtomicI64>,
+    /// The account selected for 战绩/历史; None shows every account's battles merged in time order.
     account: Option<i64>,
     measure: Box<dyn TextMeasure>,
     live: Model,
@@ -2702,17 +2703,25 @@ impl Radar {
 
     fn lists(&self) -> Lists<'_> {
         let answer = self.recent.as_ref().map(|g| &g.answer);
-        let active_acc = answer.and_then(|a| {
-            let want = self.account.or(a.account);
-            want.and_then(|id| a.accounts.iter().find(|x| x.id == id)).or_else(|| a.accounts.first())
+        let selected = answer.and_then(|a| {
+            let want = self.account.or(a.account)?;
+            a.accounts.iter().find(|x| x.id == want)
         });
-        let account = active_acc.filter(|_| answer.is_some_and(|a| a.accounts.len() > 1));
+        let only = answer.and_then(|a| (a.accounts.len() == 1).then(|| &a.accounts[0]));
+        let account = selected.filter(|_| answer.is_some_and(|a| a.accounts.len() > 1));
+        let accounts_known = answer.is_some_and(|a| !a.accounts.is_empty());
+        let name = selected.or(only).map(|a| a.name.as_str()).filter(|n| !n.is_empty());
         let me = if matches!(self.view.tab, Tab::Stats | Tab::History) {
-            active_acc.map(|a| a.name.as_str()).filter(|n| !n.is_empty())
+            if accounts_known {
+                name // all accounts: the day list stays just the mode name
+            } else {
+                // answers from before accounts were listed: fall back to the battle's own name
+                name.or_else(|| self.live.battle.as_ref().and_then(|b| b.allies.players.iter().find(|p| p.is_self)).map(|p| p.name.as_str()))
+                    .or_else(|| self.history.as_ref()?.first()?.own().map(|p| p.name.as_str()))
+            }
         } else {
             None
-        }
-        .or_else(|| self.live.battle.as_ref().and_then(|b| b.allies.players.iter().find(|p| p.is_self)).or_else(|| self.history.as_ref()?.first()?.own()).map(|p| p.name.as_str()));
+        };
         let feedback = (self.view.tab == Tab::Help && self.view.help_tab == view::HelpTab::Help).then_some(FeedbackView {
             open: self.feedback_open,
             draft: &self.feedback_draft,
@@ -2728,18 +2737,18 @@ impl Radar {
         if accounts.len() <= 1 {
             return;
         }
-        let cur = self.account.or(g.answer.account);
-        let next = match cur.and_then(|id| accounts.iter().position(|a| a.id == id)) {
-            Some(i) => accounts[(i + 1) % accounts.len()].id,
-            None => accounts[0].id,
+        // all accounts -> the newest account -> the others -> all accounts again
+        let next = match self.account.and_then(|id| accounts.iter().position(|a| a.id == id)) {
+            Some(i) => accounts.get(i + 1).map(|a| a.id),
+            None => Some(accounts[0].id),
         };
-        self.account = Some(next);
-        self.chosen_account.store(next, Ordering::Relaxed);
+        self.account = next;
+        self.chosen_account.store(next.unwrap_or(0), Ordering::Relaxed);
         self.refresh_hist_days();
         (self.view.stats.day, self.view.stats.shown, self.view.stats.pick) = (None, None, None);
         (self.view.pane, self.view.list, self.view.stats.rows, self.view.stats.ships) = Default::default();
         self.reset_bar_hint();
-        self.fetch(move |port| Some(get_recent(port, Some(next))));
+        self.fetch(move |port| Some(get_recent(port, next)));
     }
 }
 
@@ -3066,16 +3075,17 @@ impl App for Radar {
                     }
                 }
                 News::Recent(Some(answer)) => {
-                    // Drop a stale in-flight response for another account when the user just switched.
-                    if let (Some(want), Some(got)) = (self.account, answer.account)
-                        && want != got
-                        && answer.accounts.iter().any(|a| a.id == want)
-                    {
-                        continue;
-                    }
-                    if self.account.is_some_and(|want| !answer.accounts.iter().any(|a| a.id == want)) {
-                        self.account = answer.account;
+                    // Drop a stale in-flight response for the previous filter (None = all accounts).
+                    if self.account != answer.account {
+                        if self.account.is_none() || self.account.is_some_and(|want| answer.accounts.iter().any(|a| a.id == want)) {
+                            continue;
+                        }
+                        // The selected account is gone from the records: fall back to all accounts.
+                        self.account = None;
                         self.chosen_account.store(self.account.unwrap_or(0), Ordering::Relaxed);
+                        if answer.account.is_some() {
+                            continue;
+                        }
                     }
                     if let Some((id, m)) = self.opened.as_mut().filter(|o| o.1.brief.is_none()) {
                         m.brief = answer.battles.get(id).cloned();

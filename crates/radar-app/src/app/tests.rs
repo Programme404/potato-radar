@@ -1187,19 +1187,65 @@ fn clicking_account_switch_cycles_accounts_and_resets_stats_day() {
         recent::Account { id: 2_031_646_775, region: "ASIA".into(), name: "gabale".into() },
         recent::Account { id: 676_290_577, region: "EU".into(), name: "gabaleuro".into() },
     ];
-    got.answer.account = Some(2_031_646_775);
+    got.answer.account = None; // no filter: every account's battles are merged
     let day = Day::of(got.answer.summary.days.keys().next().unwrap());
     r.view.stats.day = Some(day);
     r.view.stats.shown = Some(day);
     r.frame();
+    assert_eq!(r.lists().account.map(|a| a.id), None);
+    r.press(Hit::Account);
+    assert_eq!(r.account, Some(2_031_646_775));
+    assert_eq!(r.chosen_account.load(Ordering::Relaxed), 2_031_646_775);
+    assert_eq!((r.view.stats.day, r.view.stats.shown), (None, None));
     assert_eq!(r.lists().account.map(|a| a.id), Some(2_031_646_775));
     r.press(Hit::Account);
     assert_eq!(r.account, Some(676_290_577));
     assert_eq!(r.chosen_account.load(Ordering::Relaxed), 676_290_577);
-    assert_eq!((r.view.stats.day, r.view.stats.shown), (None, None));
     assert_eq!(r.lists().account.map(|a| a.id), Some(676_290_577));
     r.press(Hit::Account);
-    assert_eq!(r.account, Some(2_031_646_775));
+    assert_eq!(r.account, None);
+    assert_eq!(r.chosen_account.load(Ordering::Relaxed), 0);
+    assert_eq!(r.lists().account, None);
+}
+
+#[test]
+fn recent_all_accounts_is_the_default_and_answers_for_another_filter_are_dropped() {
+    let (tell, news) = channel();
+    let mut r = Radar::bare(0, Box::new(Flat), news, None, Saved::default());
+    let acc_a = recent::Account { id: 1001, region: "ASIA".into(), name: "alpha".into() };
+    let acc_b = recent::Account { id: 2002, region: "EU".into(), name: "beta".into() };
+    let mut all = crate::view::tests::answer().answer;
+    all.accounts = vec![acc_a.clone(), acc_b.clone()];
+    all.account = None;
+    let mut filtered_a = all.clone();
+    filtered_a.account = Some(acc_a.id);
+
+    // A filtered answer arriving while the user is on all accounts is stale, and the other way round.
+    tell.send(News::Recent(Some(filtered_a.clone()))).unwrap();
+    r.woken();
+    assert!(r.recent.is_none(), "a filtered answer is dropped while every account is shown");
+    tell.send(News::Recent(Some(all.clone()))).unwrap();
+    r.woken();
+    assert_eq!(r.recent.as_ref().unwrap().answer.account, None);
+    assert_eq!(r.lists().account, None);
+
+    r.account = Some(acc_a.id);
+    r.chosen_account.store(acc_a.id, Ordering::Relaxed);
+    tell.send(News::Recent(Some(all.clone()))).unwrap();
+    r.woken();
+    assert_eq!(r.recent.as_ref().unwrap().answer.account, None, "the previous all-account answer is stale now");
+    tell.send(News::Recent(Some(filtered_a))).unwrap();
+    r.woken();
+    assert_eq!(r.recent.as_ref().unwrap().answer.account, Some(acc_a.id));
+
+    // If the selected account vanishes from the records, fall back to all accounts.
+    r.account = Some(9999);
+    r.chosen_account.store(9999, Ordering::Relaxed);
+    tell.send(News::Recent(Some(all))).unwrap();
+    r.woken();
+    assert_eq!(r.account, None);
+    assert_eq!(r.chosen_account.load(Ordering::Relaxed), 0);
+    assert_eq!(r.recent.as_ref().unwrap().answer.account, None);
 }
 
 #[test]
@@ -1305,6 +1351,8 @@ fn review_mt1_7_account_click_with_two_account_history_falls_back_mode() {
         Past { id: "20261211_190000".into(), account: Some(acc_a.id), battle: cb, result: Some(crate::battle::Outcome::Win), duration: Some(600.0) },
         Past { id: "20261212_042900".into(), account: Some(acc_b.id), battle: pb, result: Some(crate::battle::Outcome::Win), duration: Some(600.0) },
     ];
+    r.account = Some(acc_a.id);
+    r.chosen_account.store(acc_a.id, Ordering::Relaxed);
     tell.send(News::History(hist)).unwrap();
     tell.send(News::Recent(Some(ans_a))).unwrap();
     r.woken();

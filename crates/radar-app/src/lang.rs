@@ -426,6 +426,7 @@ const EXTRA: &[(&str, [&str; 3])] = &[
     ("没有新增的标记！", ["No new marks!", "新しくマークしたプレイヤーはいません！", "沒有新增的標記！"]),
     ("请输入 0–9999 的数字", ["Enter a number from 0 to 9999", "0〜9999 の数字を入力してください", "請輸入 0–9999 的數字"]),
     ("请输入 0–100 的百分比", ["Enter a percentage from 0 to 100", "0〜100 のパーセントを入力してください", "請輸入 0–100 的百分比"]),
+    ("全部账号", ["All accounts", "全アカウント", "全部帳號"]),
 ];
 
 static TABLE: LazyLock<Table> = LazyLock::new(|| {
